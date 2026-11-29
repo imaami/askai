@@ -2438,6 +2438,7 @@ The output of an action is its result alone, as the output of a calculator:
 | `profile` | a name and a value on a line, for the steps of the output: `low`, `first`, `steps`, `stop`, `halvings`, the sum of each count, `start_bits`, `start_ones`, `start_groups`, `end_bits`, `end_ones`, `end_groups`, `peak_bits`, `peak_step` and `descent` |
 | `chains` | a line for each kind and length of a chain in the numbers of the steps: `bottom` or `inner`, `c` if a carry enters the chain and `-` if none does, the length, and the count of those chains, with a tab between two |
 | `cylinders` | a line for each leaf of the tree of `word`: the numbers whose sequence starts with the steps of a word, and whether the number after those steps is less |
+| `levels` | a line for each number of steps after `word`: the count of the open words of that many steps, and the share of their classes among the odd numbers |
 
 The output starts at the step `first`, 0 by default, and ends after `steps`
 steps, by default at the end of the sequence. The steps before `first` are
@@ -2599,6 +2600,25 @@ The sequence of each such number starts with the word. A leaf of a word of
 20 steps is computed in under a microsecond, and a leaf of a word of 2048
 steps in 0.1 milliseconds. A leaf before `first` is not computed: the tool
 passes 5 million such leaves in 0.1 seconds.
+
+`levels` counts the open words of a tree without listing them. It prints a
+line for each number of steps K, from one more than the steps of `word` to
+`depth` more, with a tab between two of: K, the count of the open words of K
+steps, the share of their classes among the odd numbers as a fraction N/2^E,
+and the first 12 digits of the share. The class of a word of A halvings is
+2^-A of the odd numbers. `depth:8` without `word` ends with
+
+```
+7	85	113/2^10	1.10351562500e-1
+8	173	367/2^12	8.95996093750e-2
+```
+
+so 173 words of 8 steps are open, and they are 367/4096 of the odd numbers:
+the sequences of the other odd numbers are below their first number after 8
+steps or fewer, except for the exceptions that `cylinders` lists. After 40
+steps the share is 0.00298. The counts are sums over the halvings of the
+words, so the 2048 levels of the deepest tree, whose last count is 924
+digits long, are computed in 0.1 seconds.
 
 A call computes its sequence in slices of a quarter of a millisecond. The
 calls of other clients run between the slices. The sequence of a number of

@@ -1,10 +1,11 @@
 /** @file collatz_word.c
  *
  * The numbers of a word of Collatz sequences on limbs of libgmp, and the
- * leaves of the tree of a word (collatz_word.h). Only functions of libgmp
- * for limbs are called, which allocate no memory.
+ * leaves and the levels of the tree of a word (collatz_word.h). Only
+ * functions of libgmp for limbs are called, which allocate no memory.
  */
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "collatz.h"
@@ -278,4 +279,113 @@ collatz_word_tree_word (struct collatz_word_tree const *t)
 	for (uint32_t i = t->root.steps; i < t->steps; ++i)
 		(void)collatz_word_push(&w, t->word[i]);
 	return w;
+}
+
+struct collatz_word_levels *
+collatz_word_levels_create (struct collatz_word_tree const *tree,
+                            int                            *e)
+{
+	/* The open words of the longest steps are under bits[most]
+	 * halvings, so the rows of counts are the halvings from those of
+	 * the first word to bits[most] - 1. A count is less than 2^rows,
+	 * the share of a level is a number of at most bits[most] + 12
+	 * bits before the 0 bits at its low end are removed, and the two
+	 * limbs more are room for a caller that multiplies a share by
+	 * 10^12. */
+	uint32_t const top = tree->bits[tree->most];
+	uint32_t const rows = top > tree->root.halvings
+	                      ? top - tree->root.halvings : 1;
+	uint32_t const width = top / GMP_NUMB_BITS + 3;
+	struct collatz_word_levels *const l = malloc(sizeof *l);
+	mp_limb_t *const counts =
+		l ? calloc((size_t)rows + 4, width * sizeof *counts) : nullptr;
+
+	*e = ENOMEM;
+	if (!counts) {
+		free(l);
+		return nullptr;
+	}
+	*l = (struct collatz_word_levels){
+		.tree   = tree,
+		.counts = counts,
+		.count  = counts + (size_t)(rows + 2) * width,
+		.share  = counts + (size_t)(rows + 3) * width,
+		.width  = width,
+		.rows   = rows,
+		.steps  = tree->root.steps,
+	};
+
+	/* The first word is the one open word of its steps, unless d > 0. */
+	if (collatz_word_sign(&tree->root) <= 0)
+		counts[0] = 1;
+	*e = 0;
+	return l;
+}
+
+void
+collatz_word_levels_destroy (struct collatz_word_levels **p_levels)
+{
+	struct collatz_word_levels *const l = *p_levels;
+
+	if (!l)
+		return;
+	free(l->counts);
+	l->counts = nullptr;
+	free(l);
+	*p_levels = nullptr;
+}
+
+bool
+collatz_word_levels_next (struct collatz_word_levels *l)
+{
+	struct collatz_word_tree const *const t = l->tree;
+
+	if (l->steps >= t->most)
+		return false;
+
+	/* An open word of the level is an open word of one step fewer and
+	 * a step of 1 halving or more, with fewer halvings in all than the
+	 * length of 3^steps: its halvings are from low to high more than
+	 * those of the first word, and the count for i halvings more is the
+	 * sum of the counts of the level before for fewer than i. */
+	mp_size_t const width = l->width;
+	uint32_t const low = l->steps - t->root.steps;
+	uint32_t const high = t->bits[++l->steps] - 1 - t->root.halvings;
+	mp_limb_t *const sum = l->counts + (size_t)l->rows * width;
+	mp_limb_t *const was = sum + width;
+
+	mpn_zero(sum, width);
+	mpn_zero(l->count, width);
+	mpn_zero(l->share, width);
+	l->exponent = 0;
+	if (collatz_word_sign(&t->root) > 0)
+		return true;
+	for (uint32_t i = low; i <= high; ++i) {
+		mp_limb_t *const row = l->counts + (size_t)i * width;
+
+		mpn_copyi(was, row, width);
+		mpn_copyi(row, sum, width);
+		(void)mpn_add_n(sum, sum, was, width);
+
+		/* The share of a word of i halvings more is 2^(high - i)
+		 * parts of 2^-(halvings of the first word + high). */
+		(void)mpn_add_n(l->count, l->count, row, width);
+		(void)mpn_lshift(l->share, l->share, width, 1);
+		(void)mpn_add_n(l->share, l->share, row, width);
+	}
+
+	/* The share as an odd number of parts. */
+	mp_size_t limbs = width;
+
+	while (limbs && !l->share[limbs - 1])
+		--limbs;
+	if (!limbs)
+		return true;
+
+	uint64_t const zeros = mpn_scan1(l->share, 0);
+	mp_size_t const left = collatz_shift(l->share, l->share, limbs, zeros);
+
+	mpn_zero(l->share + left, width - left);
+	l->exponent = t->root.halvings + high - (uint32_t)zeros;
+	return true;
 }

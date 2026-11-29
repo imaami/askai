@@ -13,7 +13,8 @@
  *  with the same numbers computed with the mpz functions and with the
  *  steps of the sequences themselves. The leaves of a tree are compared
  *  with a recursion over the words, and their classes are a partition of
- *  the class of the first word. */
+ *  the class of the first word. The levels of a tree are compared with
+ *  its open leaves. */
 #include <errno.h>
 #include <gmp.h>
 #include <stdbit.h>
@@ -715,6 +716,95 @@ check_trees (void)
 	CHECK(collatz_word_tree_init(&t, halvings, 6, 1, 0) == ERANGE);
 }
 
+/* Checks the levels of the tree of the word of the @p steps halvings at
+ * @p halvings with @p depth steps more: the count and the share of each
+ * level against the open leaves of the tree of as many steps.
+ */
+static void
+check_levels (uint32_t const *halvings,
+              uint32_t        steps,
+              uint32_t        depth)
+{
+	static struct collatz_word_tree whole;
+	static struct collatz_word_tree part;
+	struct collatz_word_levels *l;
+	int e = -1;
+	mpz_t count;
+	mpz_t share;
+	mpz_t got;
+
+	mpz_init(count);
+	mpz_init(share);
+	mpz_init(got);
+	CHECK(!collatz_word_tree_init(&whole, halvings, steps, 1, depth));
+	l = collatz_word_levels_create(&whole, &e);
+	CHECK(l && !e);
+	for (uint32_t k = 1; l && k <= depth; ++k) {
+		/* The open leaves of the tree with k steps more are the
+		 * words of the level: their number, and the sum of their
+		 * shares 2^-A as parts of 2^-COLLATZ_WORD_BITS. */
+		mpz_set_ui(count, 0);
+		mpz_set_ui(share, 0);
+		CHECK(!collatz_word_tree_init(&part, halvings, steps, 1, k));
+		while (collatz_word_tree_next(&part)) {
+			if (part.down)
+				continue;
+			mpz_add_ui(count, count, 1);
+			mpz_set_ui(got, 0);
+			mpz_setbit(got, COLLATZ_WORD_BITS - part.halvings);
+			mpz_add(share, share, got);
+		}
+		CHECK(collatz_word_levels_next(l) && l->steps == steps + k);
+		mpz_import(got, l->width, -1, sizeof *l->count, 0, 0, l->count);
+		CHECK(!mpz_cmp(got, count));
+		mpz_import(got, l->width, -1, sizeof *l->share, 0, 0, l->share);
+		CHECK(mpz_sgn(got) ? mpz_odd_p(got) : !l->exponent);
+		mpz_mul_2exp(got, got, COLLATZ_WORD_BITS - l->exponent);
+		CHECK(!mpz_cmp(got, share));
+	}
+	CHECK(!l || !collatz_word_levels_next(l));
+	collatz_word_levels_destroy(&l);
+	CHECK(!l);
+	collatz_word_levels_destroy(&l);
+	mpz_clear(got);
+	mpz_clear(share);
+	mpz_clear(count);
+}
+
+/* The levels of the tree of the empty word and of other words. The words
+ * of 40 steps whose sequence did not come down are 6113392816333320, and
+ * the levels of the deepest tree are computed to the last one.
+ */
+static void
+check_all_levels (void)
+{
+	static uint32_t const up[] = { 1, 1, 2 };
+	static uint32_t const down[] = { 1, 3 };
+	static uint32_t const mixed[] = { 3, 1, 1, 1, 1, 1 };
+	static struct collatz_word_tree t;
+	struct collatz_word_levels *l;
+	int e = -1;
+
+	check_levels(nullptr, 0, 12);
+	check_levels(up, 3, 9);
+	check_levels(down, 2, 5);
+	check_levels(mixed, 6, 8);
+	CHECK(!collatz_word_tree_init(&t, nullptr, 0, 1, 40));
+	l = collatz_word_levels_create(&t, &e);
+	CHECK(l && !e);
+	for (uint32_t k = 1; l && k <= 40; ++k)
+		CHECK(collatz_word_levels_next(l));
+	CHECK(l && l->count[0] == UINT64_C(6113392816333320) && !l->count[1]);
+	collatz_word_levels_destroy(&l);
+	CHECK(!collatz_word_tree_init(&t, nullptr, 0, 1, COLLATZ_WORD_STEPS));
+	l = collatz_word_levels_create(&t, &e);
+	CHECK(l && !e);
+	for (uint32_t k = 1; l && k <= COLLATZ_WORD_STEPS; ++k)
+		CHECK(collatz_word_levels_next(l));
+	CHECK(l && !collatz_word_levels_next(l) && (l->share[0] & 1));
+	collatz_word_levels_destroy(&l);
+}
+
 int
 main (void)
 {
@@ -723,5 +813,6 @@ main (void)
 	check_sequence();
 	check_words();
 	check_trees();
+	check_all_levels();
 	return check_report("collatz");
 }

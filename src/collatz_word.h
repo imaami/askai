@@ -40,8 +40,15 @@
  * An open word with as many steps as the tree allows is a leaf too. The
  * classes of the leaves are a partition of the class of the first word.
  *
- * A number is limbs of libgmp, as in collatz.h. The functions allocate
- * nothing except where their comments say so, and do not change errno.
+ * A level of a tree is its open words of one number of steps. The share
+ * of a class modulo 2^(A+1) among the odd numbers is 2^-A, and the share
+ * of a level is the sum over its words: the odd numbers whose sequence
+ * starts with the first word and did not come down to its first number in
+ * that many steps.
+ *
+ * A number is limbs of libgmp, as in collatz.h. Only
+ * collatz_word_levels_create() allocates memory, and no function changes
+ * errno.
  */
 #ifndef ASKAI_SRC_COLLATZ_WORD_H_
 #define ASKAI_SRC_COLLATZ_WORD_H_
@@ -187,5 +194,49 @@ collatz_word_tree_next (struct collatz_word_tree *t);
 /** Returns the word of the leaf of @p t. */
 extern struct collatz_word
 collatz_word_tree_word (struct collatz_word_tree const *t);
+
+/** The levels of a tree, one after the other
+ *  (collatz_word_levels_next()): the count and the share of the open
+ *  words of each number of steps. A number of the levels is width limbs,
+ *  with zeros above its highest 1 bit.
+ */
+struct collatz_word_levels {
+	/** The tree, which is not changed and outlives the levels. */
+	struct collatz_word_tree const *tree;
+	/** The counts of the open words of the level by their halvings: the
+	 *  number at counts + i * width is the count of the words of i
+	 *  halvings more than the first word. After them, four numbers:
+	 *  two for the next level, count and share. */
+	mp_limb_t *counts;
+	mp_limb_t *count;   //!< the count of the open words of the level
+	/** The share of the level is share / 2^exponent. share is odd, or 0
+	 *  with exponent 0 for a level without words. */
+	mp_limb_t *share;
+	uint32_t   exponent;
+	uint32_t   width;   //!< limbs of a number
+	uint32_t   rows;    //!< numbers of counts before the four
+	uint32_t   steps;   //!< steps of the words of the level
+};
+
+/**
+ * Returns the levels of the tree @p tree before its first level, in
+ * allocated memory. Returns nullptr and stores ENOMEM in @p *e if memory
+ * runs out.
+ */
+extern struct collatz_word_levels *
+collatz_word_levels_create (struct collatz_word_tree const *tree,
+                            int                            *e);
+
+/** Frees the levels @p *p_levels and sets @p *p_levels to nullptr. */
+extern void
+collatz_word_levels_destroy (struct collatz_word_levels **p_levels);
+
+/**
+ * Moves @p l to the next level: the members steps, count, share and
+ * exponent describe it. Returns false after the level of the longest words
+ * of the tree.
+ */
+extern bool
+collatz_word_levels_next (struct collatz_word_levels *l);
 
 #endif /* ASKAI_SRC_COLLATZ_WORD_H_ */

@@ -43,13 +43,17 @@
  *   the steps contain, with the count of those chains
  *   (collatz_plugin_call_chains()).
  * - cylinders: a line for each leaf of the tree of a word, which
- *   src/collatz_word.h defines (collatz_plugin_call_leaf()). This action
- *   computes no sequence: its call contains the argument word in place of
- *   a number.
+ *   src/collatz_word.h defines (collatz_plugin_call_leaf()).
+ * - levels: a line for each level of the tree of a word: the count and the
+ *   share of the open words of each number of steps
+ *   (collatz_plugin_call_level()).
+ *
+ * cylinders and levels compute no sequence: a call contains the argument
+ * word in place of a number.
  *
  * The output starts at the step first and ends after steps steps. The
  * steps before first are computed and not printed. The output of cylinders
- * starts at the leaf first and ends after count leaves.
+ * and of levels starts at the line first and ends after count lines.
  *
  * The number of a call is the argument n, or a pseudorandom number of the
  * length bits (collatz_plugin_random()). n is a JSON integer of at most
@@ -67,13 +71,15 @@
  * number of up to about 100 bits. If the output is not complete then, the
  * call parks, and each step() of the kind runs a slice of
  * COLLATZ_PLUGIN_SLICE nanoseconds. A slice ends between two steps of the
- * sequence, or between two leaves of a tree, so it can be longer by the
- * time of one step or of one leaf. Those times are in the comments of
- * collatz_plugin_call_print() and collatz_plugin_call_leaves(). The
+ * sequence, or between two leaves or two levels of a tree, so it can be
+ * longer by the time of one step, of one leaf or of one level. Those
+ * times are in the comments of collatz_plugin_call_print(),
+ * collatz_plugin_call_leaves() and collatz_plugin_call_levels(). The
  * memory of a call is one struct collatz_plugin_call, and for rows and
- * images the two rows, for chains the counts of the chains, and for
- * cylinders the tree. The plugin defines no options and creates no
- * instances. check_collatz (tests/askai.py) runs it.
+ * images the two rows, for chains the counts of the chains, for cylinders
+ * and levels the tree, and for levels the counts of the open words. The
+ * plugin defines no options and creates no instances. check_collatz
+ * (tests/askai.py) runs it.
  */
 #include <ctype.h>
 #include <errno.h>
@@ -123,6 +129,9 @@ enum {
 	/* columns of a row, at most: the four rows of a step of images are
 	 * less than half of the bytes that a step of the loop can copy */
 	COLLATZ_PLUGIN_WIDTH   = LOOP_STEP_COPY / 8 - 2,
+	/* limbs of a number of the levels of a tree, at most: the bits of
+	 * the modulus of a class, and three limbs (collatz_word.c) */
+	COLLATZ_PLUGIN_WIDE    = COLLATZ_WORD_BITS / GMP_NUMB_BITS + 3,
 	/* nanoseconds of a slice in step(): TASK_SLICE_NS of src/task.h */
 	COLLATZ_PLUGIN_SLICE   = 250000,
 	/* nanoseconds of the slice in start(), which runs in the step of the
@@ -200,6 +209,8 @@ enum : uint32_t {
         X(PROFILE,   "profile",   A(N) | A(STEPS))                 \
         X(CHAINS,    "chains",    A(N) | A(STEPS))                 \
         X(CYLINDERS, "cylinders", A(WORD) | A(REPEAT) | A(DEPTH)   \
+                                  | A(COUNT))                      \
+        X(LEVELS,    "levels",    A(WORD) | A(REPEAT) | A(DEPTH)   \
                                   | A(COUNT))
 
 #define COLLATZ_PLUGIN_ACTION_ENUM(id, ...) COLLATZ_PLUGIN_##id,
@@ -642,7 +653,7 @@ collatz_plugin_random (mp_limb_t *n,
  */
 struct collatz_plugin_at {
 	/* The step of the number: the multiplications before the number.
-	 * For cylinders, the number of the next leaf of the tree. */
+	 * For cylinders and levels, the number of the next line. */
 	uint64_t  t;
 	/* In a call with abs, the halvings that move the bits of the number
 	 * to the left in the output: for groups the halvings of the steps
@@ -654,15 +665,18 @@ struct collatz_plugin_at {
 
 /* What the next slice of a call does first. */
 enum collatz_plugin_phase : uint16_t {
-	COLLATZ_PLUGIN_SEEK,     /* multiplies the numbers of the steps before
-	                            first, without output */
-	COLLATZ_PLUGIN_MEASURE,  /* multiplies the numbers of the rows, for the
-	                            width of the rows */
-	COLLATZ_PLUGIN_PRINT,    /* appends the output of each step, and
-	                            multiplies the number */
-	COLLATZ_PLUGIN_LEAVES,   /* for cylinders: appends the line of each
-	                            leaf of the tree */
-	COLLATZ_PLUGIN_DONE,     /* the output is complete */
+	/* multiplies the numbers of the steps before first, without output */
+	COLLATZ_PLUGIN_PHASE_SEEK,
+	/* multiplies the numbers of the rows, for the width of the rows */
+	COLLATZ_PLUGIN_PHASE_MEASURE,
+	/* appends the output of each step, and multiplies the number */
+	COLLATZ_PLUGIN_PHASE_PRINT,
+	/* for cylinders: appends the line of each leaf of the tree */
+	COLLATZ_PLUGIN_PHASE_LEAVES,
+	/* for levels: appends the line of each level of the tree */
+	COLLATZ_PLUGIN_PHASE_LEVELS,
+	/* the output is complete */
+	COLLATZ_PLUGIN_PHASE_DONE,
 };
 
 /* A call, from start() to drop(). The pointer that mcp_slot_own() returns
@@ -676,10 +690,15 @@ struct collatz_plugin_call {
 	 * the chains of that length of each kind. Else nullptr. */
 	uint64_t                  (*chains)[COLLATZ_PLUGIN_CHAIN_KINDS];
 	size_t                      lengths;
-	/* For cylinders: the tree of the word of the call. Else nullptr. */
+	/* For cylinders and levels: the tree of the word of the call. Else
+	 * nullptr. */
 	struct collatz_word_tree   *tree;
+	/* For levels: the levels of tree. Else nullptr. */
+	struct collatz_word_levels *levels;
 	/* The first step of the output, and the step after its last step.
-	 * For cylinders, the first leaf and the leaf after the last one. */
+	 * For cylinders and levels, the first line and the line after the
+	 * last one, where the lines of the whole output are numbered from
+	 * 0. */
 	uint64_t                    first;
 	uint64_t                    end;
 	uint64_t                    width;    /* columns of the widest row */
@@ -762,8 +781,8 @@ collatz_plugin_call_create (struct mcp_slot            *slot,
 	return c;
 }
 
-/* Frees the call @p *p_call with its rows, its counts of chains and its
- * tree, and sets @p *p_call to nullptr.
+/* Frees the call @p *p_call with its rows, its counts of chains, its
+ * levels and its tree, and sets @p *p_call to nullptr.
  */
 static void
 collatz_plugin_call_destroy (struct collatz_plugin_call **p_call)
@@ -776,6 +795,7 @@ collatz_plugin_call_destroy (struct collatz_plugin_call **p_call)
 	c->rows = nullptr;
 	free(c->chains);
 	c->chains = nullptr;
+	collatz_word_levels_destroy(&c->levels);
 	free(c->tree);
 	c->tree = nullptr;
 	free(c);
@@ -1266,7 +1286,7 @@ static int
 collatz_plugin_call_leaves (struct collatz_plugin_call *c)
 {
 	if (c->at.t == c->end || !collatz_word_tree_next(c->tree)) {
-		c->phase = COLLATZ_PLUGIN_DONE;
+		c->phase = COLLATZ_PLUGIN_PHASE_DONE;
 		return 0;
 	}
 	if (c->at.t >= c->first)
@@ -1277,11 +1297,138 @@ collatz_plugin_call_leaves (struct collatz_plugin_call *c)
 	return 0;
 }
 
-/* Stores the tree of the word @p word in the call @p c of cylinders: an
- * array of the halvings of each step, or nullptr for the empty word, each
- * @p repeat times in a row, with words of up to @p depth steps more.
- * Returns 0, ENOMEM, EDOM if @p word is no array of whole numbers from 1
- * to COLLATZ_WORD_BITS - 1, or EOVERFLOW if the word is over
+/* Appends the @p limbs limbs at @p n in decimal to the output of @p c.
+ * @p limbs is at most COLLATZ_PLUGIN_WIDE. The limbs are changed: libgmp
+ * divides the number by 10^19 until it is 0, and each remainder is 19
+ * digits.
+ */
+static void
+collatz_plugin_call_decimal (struct collatz_plugin_call *c,
+                             mp_ptr                      n,
+                             mp_size_t                   limbs)
+{
+	char text[COLLATZ_PLUGIN_WIDE * UTIL_DECIMAL];
+	char *const end = text + sizeof text;
+	char *at = end;
+
+	while (limbs && !n[limbs - 1])
+		--limbs;
+	while (limbs) {
+		mp_limb_t const part = mpn_divrem_1(
+			n, 0, n, limbs, UINT64_C(10000000000000000000));
+		char *const from = at - util_decimal(at, part, 0).len;
+
+		/* A part below the highest one is all of its 19 digits. */
+		if (!n[limbs - 1])
+			--limbs;
+		at -= limbs ? COLLATZ_PLUGIN_CHUNK : (size_t)(at - from);
+		memset(at, '0', (size_t)(from - at));
+	}
+	if (at == end)
+		*--at = '0';
+	collatz_plugin_call_put(c, at, (size_t)(end - at));
+}
+
+/* Appends the line of the level of the levels of @p c to the output of
+ * @p c, with a tab between two of:
+ *
+ * - the steps K of the words of the level.
+ * - the count of the open words of K steps.
+ * - the share of their classes among the odd numbers as N/2^E, with an
+ *   odd N. 0 for a level without words.
+ * - the first 12 digits of the share, as 2.98599085117e-3. 0 for a level
+ *   without words.
+ *
+ * The digits are those of the whole number N 10^s / 2^E, for the least s
+ * with which it is 12 digits long: N is multiplied by 10 until it is.
+ */
+static void
+collatz_plugin_call_level (struct collatz_plugin_call *c)
+{
+	/* the least number of 12 digits */
+	enum : uint64_t { LEAST = UINT64_C(100000000000) };
+	struct collatz_word_levels const *const l = c->levels;
+	mp_size_t const at = l->exponent / GMP_NUMB_BITS;
+	unsigned const shift = l->exponent % GMP_NUMB_BITS;
+	char text[3 * UTIL_DECIMAL];
+	char *const end = text + sizeof text - 1;
+	char *from = collatz_plugin_field(end, l->steps);
+	uint64_t digits = 0;
+	uint32_t tens = 11;
+
+	collatz_plugin_call_put(c, from, (size_t)(end - from));
+
+	/* c->n and c->m are no numbers of a sequence in a call of levels:
+	 * they are the copies that the divisions and the multiplications
+	 * change. */
+	mpn_copyi(c->n, l->count, l->width);
+	collatz_plugin_call_decimal(c, c->n, l->width);
+	if (!l->share[0]) {
+		collatz_plugin_call_put(c, "\t0\t0\n", 5);
+		return;
+	}
+	collatz_plugin_call_put(c, "\t", 1);
+	mpn_copyi(c->n, l->share, l->width);
+	collatz_plugin_call_decimal(c, c->n, l->width);
+	collatz_plugin_call_put(c, "/2^", 3);
+
+	/* The share is under 1, so N 10^11 / 2^E is under 10^11, and the
+	 * number of the 12 digits is the first one from 10^11 on. A number
+	 * of the levels is two limbs more than N 10^12 (collatz_word.c). */
+	mpn_copyi(c->m, l->share, l->width);
+	(void)mpn_mul_1(c->m, c->m, l->width, LEAST);
+	while (digits < LEAST) {
+		(void)mpn_mul_1(c->m, c->m, l->width, 10);
+		++tens;
+		digits = c->m[at] >> shift;
+		if (shift)
+			digits |= c->m[at + 1] << (GMP_NUMB_BITS - shift);
+	}
+
+	/* From the end of the line: the exponent of 10, which is negative,
+	 * the 12 digits with a point after the first one, a tab, and the
+	 * exponent of 2. The share is digits / 10^tens. */
+	*end = '\n';
+	from = end - util_decimal(end, tens - 11, 0).len;
+	*--from = '-';
+	*--from = 'e';
+	from -= util_decimal(from, digits, 0).len + 1;
+	from[0] = from[1];
+	from[1] = '.';
+	from = collatz_plugin_field(from, l->exponent);
+	collatz_plugin_call_put(c, from, (size_t)(end + 1 - from));
+}
+
+/* The phase levels, for levels: moves the levels of @p c to the next
+ * level, and appends the line of the level if it is a line of the output.
+ * c->at.t is the number of the line. Returns 0, or the error of the
+ * output.
+ *
+ * The 2048 levels of the tree of the empty word are computed in 0.09 s,
+ * and their lines in 0.015 s more: 0.05 ms for a level (Ryzen 9 5950X,
+ * clang 23 with -O3).
+ */
+static int
+collatz_plugin_call_levels (struct collatz_plugin_call *c)
+{
+	if (c->at.t == c->end || !collatz_word_levels_next(c->levels)) {
+		c->phase = COLLATZ_PLUGIN_PHASE_DONE;
+		return 0;
+	}
+	if (c->at.t >= c->first)
+		collatz_plugin_call_level(c);
+	if (c->out.e)
+		return c->out.e;
+	++c->at.t;
+	return 0;
+}
+
+/* Stores the tree of the word @p word in the call @p c of cylinders or of
+ * levels, and for levels the levels of the tree: @p word is an array of
+ * the halvings of each step, or nullptr for the empty word, each @p repeat
+ * times in a row, with words of up to @p depth steps more. Returns 0,
+ * ENOMEM, EDOM if @p word is no array of whole numbers from 1 to
+ * COLLATZ_WORD_BITS - 1, or EOVERFLOW if the word is over
  * COLLATZ_WORD_STEPS - @p depth steps or over COLLATZ_WORD_BITS - 1
  * halvings.
  */
@@ -1307,9 +1454,17 @@ collatz_plugin_call_words (struct collatz_plugin_call *c,
 	c->tree = malloc(sizeof *c->tree);
 	if (!c->tree)
 		return ENOMEM;
-	c->phase = COLLATZ_PLUGIN_LEAVES;
-	return collatz_word_tree_init(c->tree, halvings, steps, repeat, depth)
-	       ? EOVERFLOW : 0;
+	if (collatz_word_tree_init(c->tree, halvings, steps, repeat, depth))
+		return EOVERFLOW;
+	c->phase = COLLATZ_PLUGIN_PHASE_LEAVES;
+	if (c->action != COLLATZ_PLUGIN_LEVELS)
+		return 0;
+
+	int e = 0;
+
+	c->levels = collatz_word_levels_create(c->tree, &e);
+	c->phase = COLLATZ_PLUGIN_PHASE_LEVELS;
+	return e;
 }
 
 /* Appends a line of sums or of profile to the output of @p c: @p name in
@@ -1563,7 +1718,7 @@ collatz_plugin_call_seek (struct collatz_plugin_call *c)
 	case COLLATZ_PLUGIN_NUMBER:
 		collatz_plugin_call_hex(c, c->n, c->at.limbs);
 		collatz_plugin_call_put(c, "\n", 1);
-		c->phase = COLLATZ_PLUGIN_DONE;
+		c->phase = COLLATZ_PLUGIN_PHASE_DONE;
 		break;
 	case COLLATZ_PLUGIN_ROWS:
 	case COLLATZ_PLUGIN_IMAGES:
@@ -1572,7 +1727,7 @@ collatz_plugin_call_seek (struct collatz_plugin_call *c)
 		 * output. */
 		c->at.shift = 0;
 		mpn_copyi(c->copy, c->n, c->at.limbs);
-		c->phase = COLLATZ_PLUGIN_MEASURE;
+		c->phase = COLLATZ_PLUGIN_PHASE_MEASURE;
 		break;
 	case COLLATZ_PLUGIN_PROFILE:
 		/* The first number is the largest number so far. */
@@ -1584,7 +1739,7 @@ collatz_plugin_call_seek (struct collatz_plugin_call *c)
 	default:
 		c->s = collatz_step(c->n, c->at.limbs, !(c->on & A(TRIPLE)));
 		c->start = c->s;
-		c->phase = COLLATZ_PLUGIN_PRINT;
+		c->phase = COLLATZ_PLUGIN_PHASE_PRINT;
 	}
 	c->from = c->at;
 	return 0;
@@ -1624,7 +1779,7 @@ collatz_plugin_call_measure (struct collatz_plugin_call *c)
 	c->at = c->from;
 	mpn_copyi(c->n, c->copy, c->at.limbs);
 	c->s = collatz_step(c->n, c->at.limbs, !(c->on & A(TRIPLE)));
-	c->phase = COLLATZ_PLUGIN_PRINT;
+	c->phase = COLLATZ_PLUGIN_PHASE_PRINT;
 	return 0;
 }
 
@@ -1666,7 +1821,7 @@ collatz_plugin_call_print (struct collatz_plugin_call *c)
 		default:
 			break;
 		}
-		c->phase = COLLATZ_PLUGIN_DONE;
+		c->phase = COLLATZ_PLUGIN_PHASE_DONE;
 		return 0;
 	}
 
@@ -1742,9 +1897,9 @@ collatz_plugin_call_fail (struct collatz_plugin_call const *c,
 		break;
 	case EFBIG:
 		mcp_slot_tellf(c->out.slot, TOOL_FAILED,
-		               c->tree ? "The output is over %u bytes at leaf %"
+		               c->tree ? "The output is over %u bytes at line %"
 		                         PRIu64 ". Pass first and count for a "
-		                         "part of the leaves."
+		                         "part of the lines."
 		                       : "The output is over %u bytes at step %"
 		                         PRIu64 ". Pass first and steps for a "
 		                         "part of the sequence.",
@@ -1770,22 +1925,25 @@ collatz_plugin_call_slice (struct collatz_plugin_call *c,
 
 	do {
 		switch (c->phase) {
-		case COLLATZ_PLUGIN_SEEK:
+		case COLLATZ_PLUGIN_PHASE_SEEK:
 			e = collatz_plugin_call_seek(c);
 			break;
-		case COLLATZ_PLUGIN_MEASURE:
+		case COLLATZ_PLUGIN_PHASE_MEASURE:
 			e = collatz_plugin_call_measure(c);
 			break;
-		case COLLATZ_PLUGIN_PRINT:
+		case COLLATZ_PLUGIN_PHASE_PRINT:
 			e = collatz_plugin_call_print(c);
 			break;
-		case COLLATZ_PLUGIN_LEAVES:
+		case COLLATZ_PLUGIN_PHASE_LEAVES:
 			e = collatz_plugin_call_leaves(c);
 			break;
-		case COLLATZ_PLUGIN_DONE:
+		case COLLATZ_PLUGIN_PHASE_LEVELS:
+			e = collatz_plugin_call_levels(c);
+			break;
+		case COLLATZ_PLUGIN_PHASE_DONE:
 			break;
 		}
-	} while (!e && !c->out.e && c->phase != COLLATZ_PLUGIN_DONE
+	} while (!e && !c->out.e && c->phase != COLLATZ_PLUGIN_PHASE_DONE
 	         && clk_monotonic_ns() < until
 	         && loop_room(c->loop, LOOP_COPY) >= LOOP_STEP_COPY / 2);
 
@@ -1797,7 +1955,7 @@ collatz_plugin_call_slice (struct collatz_plugin_call *c,
 		collatz_plugin_call_fail(c, e);
 		return false;
 	}
-	if (c->phase == COLLATZ_PLUGIN_DONE) {
+	if (c->phase == COLLATZ_PLUGIN_PHASE_DONE) {
 		mcp_slot_finish(c->out.slot, 0);
 		return false;
 	}
@@ -1896,7 +2054,12 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"n, - for none). open: d <= 0, and T^K(n) > n. The leaves of "
 		"an open word with depth left are the leaves of the words with "
 		"one more step, and those of them with d > 0 are one leaf with "
-		"+.\"}",
+		"+. levels: a line for each number of steps K after the steps "
+		"of word, up to depth more, with tabs: K, the count of the "
+		"open words of K steps in the tree of word, the share of their "
+		"classes among the odd numbers as N/2^E, and the first 12 "
+		"digits of the share. The sequences of those numbers start "
+		"with word and are not shown to come down in K steps.\"}",
 	[COLLATZ_PLUGIN_ARG_N] =
 		"{\"type\":[\"integer\",\"string\"],"
 		"\"description\":\"The number, from 1: a JSON integer of at "
@@ -1931,17 +2094,17 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 	[COLLATZ_PLUGIN_ARG_WORD] =
 		"{\"type\":\"array\",\"items\":{\"type\":\"integer\","
 		"\"minimum\":1,\"maximum\":4095},"
-		"\"description\":\"For cylinders: a word, the halvings of "
-		"each of the first steps of a sequence, such as [1,1,2]. The "
-		"default is the empty word.\"}",
+		"\"description\":\"For cylinders and levels: a word, the "
+		"halvings of each of the first steps of a sequence, such as "
+		"[1,1,2]. The default is the empty word.\"}",
 	[COLLATZ_PLUGIN_ARG_REPEAT] =
 		"{\"type\":\"integer\",\"minimum\":1,\"default\":1,"
-		"\"description\":\"For cylinders: the word is this many "
-		"copies of word in a row.\"}",
+		"\"description\":\"For cylinders and levels: the word is this "
+		"many copies of word in a row.\"}",
 	[COLLATZ_PLUGIN_ARG_DEPTH] =
 		"{\"type\":\"integer\",\"minimum\":0,\"default\":0,"
-		"\"description\":\"For cylinders: the most steps of a word "
-		"of the tree after the steps of word.\"}",
+		"\"description\":\"For cylinders and levels: the most steps "
+		"of a word of the tree after the steps of word.\"}",
 	[COLLATZ_PLUGIN_ARG_TRIPLE] =
 		"{\"type\":\"boolean\",\"default\":false,"
 		"\"description\":\"true: a step multiplies by 3 and adds "
@@ -1952,15 +2115,15 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"\"description\":\"The first step of the output. The steps "
 		"before first are computed and not printed. If the sequence "
 		"ends before first, the output starts at the number 1. For "
-		"cylinders: the first leaf of the output.\"}",
+		"cylinders and levels: the first line of the output.\"}",
 	[COLLATZ_PLUGIN_ARG_STEPS] =
 		"{\"type\":\"integer\",\"minimum\":1,"
 		"\"description\":\"The most steps of the output. The default "
 		"is every step to the end of the sequence.\"}",
 	[COLLATZ_PLUGIN_ARG_COUNT] =
 		"{\"type\":\"integer\",\"minimum\":1,"
-		"\"description\":\"For cylinders: the most leaves of the "
-		"output. The default is every leaf from first on.\"}",
+		"\"description\":\"For cylinders and levels: the most lines of "
+		"the output. The default is every line from first on.\"}",
 	[COLLATZ_PLUGIN_ARG_ABS] =
 		"{\"type\":\"boolean\",\"default\":false,"
 		"\"description\":\"For rows and images: false puts the lowest "
