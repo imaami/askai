@@ -1,12 +1,9 @@
-/**
+/** @file collatz.c
+ *
  * The groups of 1 bits of a number and the events at the gaps between
  * them (collatz.h), read from the limbs with one pass over the groups,
  * and the two operations of a step of a Collatz sequence on limbs.
  */
-#include <gmp.h>
-#include <stdbit.h>
-#include <stdint.h>
-
 #include "collatz.h"
 
 static_assert(COLLATZ_FREE + 1 == COLLATZ_TOUCH
