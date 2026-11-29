@@ -21031,6 +21031,23 @@ def collatz_rows(n, images=False, **how):
     return "".join(line + "\n" for line in lines)
 
 
+def collatz_binary(text):
+    """The digits of the binary notation @p text of the tool collatz after
+    0b (collatz_plugin_parse_binary(), src/collatz_plugin.c), or None if
+    @p text is no such notation: items, with spaces between two items or
+    none, each a binary digit or binary digits in parentheses, and after an
+    item ^ and a decimal count from 1 for that many copies of it."""
+    item = r"(?:[01]|\([01]+\))(?:\^[0-9]+)?"
+    if not re.fullmatch(f"{item}(?: *{item})*", text):
+        return None
+    digits = ""
+    for unit, count in re.findall(r"([01]|\([01]+\))(?:\^([0-9]+))?", text):
+        if count and not int(count):
+            return None
+        digits += unit.strip("()") * int(count or 1)
+    return digits
+
+
 def collatz_random(bits, seed=0, runs=False):
     """The pseudorandom number of the tool collatz (collatz_plugin_random(),
     src/collatz_plugin.c): 64 bits of SplitMix64 for each 64 bits of the
@@ -21114,8 +21131,8 @@ def check_collatz(binary, up, collatz):
             # argument. Each action is in a set with n and in a set with the
             # arguments of a pseudorandom number.
             def ways(*more):
-                return [["n", "triple", "first", *more, "offset"],
-                        ["bits", "seed", "runs", "triple", "first", *more, "offset"]]
+                return [["n", "low", "triple", "first", *more, "offset"],
+                        ["bits", "seed", "runs", "low", "triple", "first", *more, "offset"]]
 
             takes = tools[1]["_meta"]["askai"]["takes"]
             assert takes == {
@@ -21138,6 +21155,11 @@ def check_collatz(binary, up, collatz):
             # The output of an action is its result alone. These texts are
             # outputs of the program collatz.c for 27, whose sequence is 41
             # multiplications and 70 halvings.
+            no_number = ("The n argument must be a whole number from 1: a JSON integer of "
+                         "at most 18446744073709551614, or a string of digits without a "
+                         "sign, hexadecimal after 0x, binary after 0b, octal after 0, else "
+                         "decimal. After 0b, 1^5 is 5 copies of the digit and (10)^5 is 5 "
+                         "copies of the digits in the parentheses.")
             assert ok(ai, action="sums", n=27) == (
                 "steps     41\nhalvings  70\nbits      338\nones      204\n"
                 "groups    113\nlone      64\nfree      18\ntouch     22\n"
@@ -21216,6 +21238,42 @@ def check_collatz(binary, up, collatz):
             assert ok(ai, action="number", n=(1 << 64) - 2) == "0x7" + "f" * 15 + "\n"
             assert ok(ai, action="number", n=str((1 << 64) - 1)) == "0x" + "f" * 16 + "\n"
             assert ok(ai, action="number", n=str(3 ** 300)) == f"{3 ** 300:#x}\n"
+
+            # The binary notation: a digit or digits in parentheses, ^ and a
+            # count after either for that many copies, and spaces between
+            # two items.
+            assert ok(ai, action="number", n="0b1^3 0 (10)^2 1") == f"{0b111010101:#x}\n"
+            for text in ("1", "0001", "1^1", "1^3", "11^2", "1^21", "1^2 1", "0^5 1", "(1)^7",
+                         "(10)^3", "(110)^50 0001101", "1 0^3 (01)^2  11", "1(0)1", "(1)(0)^2(1)",
+                         "1^64", "1^65", "(10)^32 1^64 0^63 1", "1 0^127 1", "0^70000 1",
+                         "1^65536", "1 0^65535",
+                         "(10)^32768", "(1^3)"):
+                digits = collatz_binary(text)
+                if digits is None:
+                    assert text == "(1^3)" and \
+                        refused(ai, action="number", n="0b" + text) == no_number, text
+                else:
+                    assert ok(ai, action="number", n="0b" + text) == \
+                        f"{int(digits, 2) >> digits[::-1].index('1'):#x}\n", text
+            # 0 bits above the highest 1 bit are no bits of the number.
+            assert ok(ai, action="number", n="0b0 (0)^99999999999999999999 1") == "0x1\n"
+            # The bits of low are put below the number: the 0 bits at the high
+            # end of low are bits of its length, and the 0 bits at the low
+            # end of the whole number are removed.
+            assert ok(ai, action="number", n=27, low="0b01") == f"{27 << 2 | 1:#x}\n"
+            assert ok(ai, action="number", n=27, low="0b0001") == f"{27 << 4 | 1:#x}\n"
+            assert ok(ai, action="number", n="0x1b", low="0B(01)^40 1") == \
+                f"{27 << 81 | int('01' * 40 + '1', 2):#x}\n"
+            assert ok(ai, action="number", n=3, low="0b0^64") == "0x3\n" and \
+                ok(ai, action="profile", n=3, low="0b0^64").startswith("low           64\n")
+            assert ok(ai, action="number", n=3, low="0b1 0^63") == "0x7\n"
+            for bits, seed, low in ((200, 5, "1"), (64, 1, "0^64 1"), (63, 2, "(011)^21 1"),
+                                    (1, 0, "0^190 1"), (65472, 3, "1^64"), (300, 4, "0001101")):
+                digits = collatz_binary(low)
+                assert ok(ai, action="number", bits=bits, seed=seed, low="0b" + low) == \
+                    f"{collatz_random(bits, seed) << len(digits) | int(digits, 2):#x}\n", low
+            assert ok(ai, action="table", bits=300, seed=4, low="0b0001101", steps=9) == \
+                collatz_table(collatz_random(300, 4) << 7 | 0b0001101, steps=9)
 
             # Each action against the model, for numbers of one limb and of
             # several, with groups and gaps across the ends of the limbs, with
@@ -21407,10 +21465,9 @@ def check_collatz(binary, up, collatz):
             assert ok(ai, action="number", n=str(ones)) == f"{ones:#x}\n"
             assert ok(ai, action="number", n="0" + oct(ones)[2:]) == f"{ones:#x}\n"
             too_long = "The n argument must be a number of at most 65536 bits."
-            no_number = ("The n argument must be a whole number from 1: a JSON integer of "
-                         "at most 18446744073709551614, or a string of digits without a "
-                         "sign, hexadecimal after 0x, binary after 0b, octal after 0, else "
-                         "decimal.")
+            no_low = ("The low argument must be a string of binary digits after 0b, in the "
+                      "notation of n.")
+            low_long = "The number is over 65536 bits with the bits of low below it."
             limits = ("first must be a whole number from 0, and steps a whole number from 1, "
                       "each at most 18446744073709551614.")
             random = ("bits must be a whole number from 1 to 65536, and seed a whole number "
@@ -21458,6 +21515,38 @@ def check_collatz(binary, up, collatz):
                     ({"action": "sums", "n": "1e3"}, no_number),
                     ({"action": "sums", "n": "0x1g"}, no_number),
                     ({"action": "sums", "n": "0b102"}, no_number),
+                    ({"action": "sums", "n": "0b 1"}, no_number),
+                    ({"action": "sums", "n": "0b1 "}, no_number),
+                    ({"action": "sums", "n": "0b1^0"}, no_number),
+                    ({"action": "sums", "n": "0b^3"}, no_number),
+                    ({"action": "sums", "n": "0b1^"}, no_number),
+                    ({"action": "sums", "n": "0b1^2^3"}, no_number),
+                    ({"action": "sums", "n": "0b1 ^3"}, no_number),
+                    ({"action": "sums", "n": "0b()^3"}, no_number),
+                    ({"action": "sums", "n": "0b(1 0)^3"}, no_number),
+                    ({"action": "sums", "n": "0b((10))^3"}, no_number),
+                    ({"action": "sums", "n": "0b(10"}, no_number),
+                    ({"action": "sums", "n": "0b10)"}, no_number),
+                    ({"action": "sums", "n": "0b(12)^2"}, no_number),
+                    ({"action": "sums", "n": "0b1^-2"}, no_number),
+                    ({"action": "sums", "n": "0b0^9"}, no_number),
+                    ({"action": "sums", "n": "0x1^3"}, no_number),
+                    ({"action": "sums", "n": "0b1^65537"}, too_long),
+                    ({"action": "sums", "n": "0b1 0^65536"}, too_long),
+                    ({"action": "sums", "n": "0b(10)^32769"}, too_long),
+                    ({"action": "sums", "n": "0b1^99999999999999999999999"}, too_long),
+                    ({"action": "sums", "n": "0b1 (0)^99999999999999999999"}, too_long),
+                    ({"action": "sums", "n": 27, "low": "1"}, no_low),
+                    ({"action": "sums", "n": 27, "low": "0b"}, no_low),
+                    ({"action": "sums", "n": 27, "low": "0x1"}, no_low),
+                    ({"action": "sums", "n": 27, "low": " 0b1"}, no_low),
+                    ({"action": "sums", "n": 27, "low": "0b12"}, no_low),
+                    ({"action": "sums", "n": 27, "low": 1}, no_low),
+                    ({"action": "sums", "n": bin(ones), "low": "0b1"}, low_long),
+                    ({"action": "sums", "n": 1, "low": "0b0^65536"}, low_long),
+                    ({"action": "sums", "n": 1, "low": "0b1^65536"}, low_long),
+                    ({"action": "sums", "n": 1, "low": "0b1^65537"}, low_long),
+                    ({"action": "sums", "bits": 65536, "low": "0b1"}, low_long),
                     ({"action": "sums", "n": "089"}, no_number),
                     ({"action": "sums", "n": -3}, no_number),
                     ({"action": "sums", "n": 1.5}, no_number),

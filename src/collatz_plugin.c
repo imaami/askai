@@ -135,6 +135,7 @@ static_assert(COLLATZ_PLUGIN_COLUMNS * (UTIL_DECIMAL + 1)
         X(BITS,   "bits")          \
         X(SEED,   "seed")          \
         X(RUNS,   "runs")          \
+        X(LOW,    "low")           \
         X(TRIPLE, "triple")        \
         X(FIRST,  "first")         \
         X(STEPS,  "steps")         \
@@ -158,7 +159,8 @@ static struct cstr_view const collatz_plugin_arg_names[] = {
 
 enum : uint32_t {
 	/* The arguments that a call of every action can contain. */
-	COLLATZ_PLUGIN_COMMON  = A(ACTION) | A(TRIPLE) | A(FIRST) | A(OFFSET),
+	COLLATZ_PLUGIN_COMMON  = A(ACTION) | A(LOW) | A(TRIPLE) | A(FIRST)
+	                         | A(OFFSET),
 	/* The arguments of a pseudorandom number, in place of n. */
 	COLLATZ_PLUGIN_RANDOM  = A(BITS) | A(SEED) | A(RUNS),
 	/* The arguments whose values are true or false. */
@@ -246,7 +248,142 @@ collatz_plugin_field (char     *end,
 	return end - util_decimal(end, n, 0).len;
 }
 
-/* Reads the digits @p text of a number in the base 2, 8 or 16, without
+/* Appends @p count copies of the binary digits @p unit to a number that
+ * is read from its lowest bit: to the limbs at @p n, above the @p *pos
+ * bits that are read. Adds the number of the appended bits to @p *pos, up
+ * to COLLATZ_PLUGIN_BITS + 1. Returns 0, EINVAL if @p unit is empty or
+ * contains a byte that is no binary digit, or ERANGE if a 1 bit is above
+ * the COLLATZ_PLUGIN_BITS lowest bits.
+ */
+static int
+collatz_plugin_parse_copies (struct cstr_view  unit,
+                             uint64_t          count,
+                             mp_limb_t        *n,
+                             uint64_t         *pos)
+{
+	enum { MOST = COLLATZ_PLUGIN_BITS };
+	bool ones = false;
+
+	if (!unit.len)
+		return EINVAL;
+	for (size_t k = 0; k < unit.len; ++k) {
+		if ((unit.data[k] | 1) != '1')
+			return EINVAL;
+		if (unit.data[k] == '1')
+			ones = true;
+	}
+
+	/* count is at most MOST + 1, so the product is exact. */
+	uint64_t const len = count * unit.len;
+
+	if (!ones) {
+		uint64_t const room = MOST + 1 - *pos;
+
+		*pos += len < room ? len : room;
+		return 0;
+	}
+	if (*pos > MOST || len > MOST - *pos)
+		return ERANGE;
+	while (count--)
+		for (size_t k = unit.len; k--; ++*pos)
+			if (unit.data[k] == '1')
+				n[*pos / GMP_NUMB_BITS] |=
+					(mp_limb_t)1 << *pos % GMP_NUMB_BITS;
+	return 0;
+}
+
+/* Reads the binary notation @p text of a number into the limbs at @p n,
+ * which are zero. The notation is items, the highest bits first, and
+ * spaces can be between two items. An item is a binary digit, or binary
+ * digits in parentheses. A ^ and a decimal count after an item is that
+ * many copies of the item: 1^3 0 (10)^2 is the bits 11101010. Stores the
+ * number of bits of the notation in @p *bits, with the 0 bits at its high
+ * end, or COLLATZ_PLUGIN_BITS + 1 for a longer notation. Returns the
+ * number of limbs, which is 0 for the number 0. Stores 0 in @p *e, EINVAL
+ * for a text that is no such notation, or ERANGE if a 1 bit is above the
+ * COLLATZ_PLUGIN_BITS lowest bits.
+ *
+ * The text is read from its end, where the lowest bits are. The work is
+ * one pass over the text, and a step for each bit of an item with a 1
+ * bit.
+ */
+static mp_size_t
+collatz_plugin_parse_binary (struct cstr_view  text,
+                             mp_limb_t        *n,
+                             uint64_t         *bits,
+                             int              *e)
+{
+	uint64_t pos = 0;     /* the bits that are read */
+	size_t i = text.len;  /* the bytes of text that are not read */
+
+	*bits = 0;
+	*e = EINVAL;
+	if (!i || text.data[0] == ' ' || text.data[i - 1] == ' ')
+		return 0;
+	while (i) {
+		if (text.data[i - 1] == ' ') {
+			--i;
+			continue;
+		}
+
+		/* The decimal digits at the end of the bytes are a count if
+		 * a ^ is before them. If not, they are binary digits, each
+		 * an item. */
+		size_t from = i;
+		uint64_t count = 1;
+
+		while (from && isdigit((unsigned char)text.data[from - 1]))
+			--from;
+		if (from < i && from && text.data[from - 1] == '^') {
+			count = 0;
+			for (size_t k = from;
+			     k < i && count <= COLLATZ_PLUGIN_BITS; ++k)
+				count = count * 10
+				        + (uint64_t)(text.data[k] - '0');
+			i = from - 1;
+			if (!count || !i)
+				return 0;
+
+			/* The item before the ^ is one digit, or the
+			 * digits in parentheses that end here. */
+			from = text.data[i - 1] == ')' ? i : i - 1;
+		}
+
+		size_t to = i;
+
+		if (from == i) {
+			if (text.data[i - 1] != ')')
+				return 0;
+			to = i - 1;
+			from = to;
+			while (from && (text.data[from - 1] | 1) == '1')
+				--from;
+			if (!from || text.data[from - 1] != '(')
+				return 0;
+			i = from - 1;
+		} else {
+			i = from;
+		}
+		*e = collatz_plugin_parse_copies(
+			cstr_view_n(text.data + from, to - from), count, n,
+			&pos);
+		if (*e)
+			return 0;
+		*e = EINVAL;
+	}
+	*bits = pos;
+	*e = 0;
+
+	mp_size_t limbs = (mp_size_t)((pos < COLLATZ_PLUGIN_BITS
+	                               ? pos : COLLATZ_PLUGIN_BITS)
+	                              + GMP_NUMB_BITS - 1) / GMP_NUMB_BITS;
+
+	while (limbs && !n[limbs - 1])
+		--limbs;
+	return limbs;
+}
+
+/* Reads the digits @p text of a number in the base 8 or 16, without
  * zeros before them, into the limbs at @p n. Returns the number of limbs.
  * Stores 0 in @p *e, EINVAL for a byte that is no digit of the base, or
  * ERANGE for a number of more than COLLATZ_PLUGIN_BITS bits.
@@ -351,12 +488,13 @@ collatz_plugin_parse_decimal (struct cstr_view  text,
 	return limbs;
 }
 
-/* Reads the number @p text into the limbs at @p n: digits in the notation
- * that strtoll() reads with the base 0, without a sign. White space can
- * precede the number. The digits are hexadecimal after 0x, binary after
- * 0b, octal after 0, and else decimal. Returns the number of limbs.
- * Stores 0 in @p *e, EINVAL if @p text is not one such number from its
- * start to its end or the number is 0, or ERANGE for a number of more than
+/* Reads the number @p text into the limbs at @p n, which are zero: digits
+ * in the notation that strtoll() reads with the base 0, without a sign.
+ * White space can precede the number. The digits are hexadecimal after
+ * 0x, the binary notation of collatz_plugin_parse_binary() after 0b, octal
+ * after 0, and else decimal. Returns the number of limbs. Stores 0 in
+ * @p *e, EINVAL if @p text is not one such number from its start to its
+ * end or the number is 0, or ERANGE for a number of more than
  * COLLATZ_PLUGIN_BITS bits.
  */
 static mp_size_t
@@ -376,10 +514,15 @@ collatz_plugin_parse (struct cstr_view  text,
 		base = 16;
 		prefix = 2;
 		break;
-	case 'b':
-		base = 2;
-		prefix = 2;
-		break;
+	case 'b': {
+		uint64_t bits;
+		mp_size_t const limbs = collatz_plugin_parse_binary(
+			cstr_view_slice(text, 2, SIZE_MAX), n, &bits, e);
+
+		if (!*e && !limbs)
+			*e = EINVAL;
+		return limbs;
+	}
 	default:
 		base = 8;
 		prefix = 1;
@@ -628,18 +771,71 @@ collatz_plugin_call_put (struct collatz_plugin_call *c,
 		plugin_out_put(&c->out, text, len);
 }
 
+/* Puts the bits of the argument @p low below the number of the call
+ * @p c: the number is shifted left by the length of @p low, and @p low is
+ * added. @p low is a string of the binary notation of
+ * collatz_plugin_parse_binary() after 0b, and the 0 bits at its high end
+ * are bits of its length. Returns 0, EILSEQ if @p low is no such string,
+ * or E2BIG if the number is longer than COLLATZ_PLUGIN_BITS bits with
+ * @p low.
+ */
+static int
+collatz_plugin_call_below (struct collatz_plugin_call *c,
+                           struct json_object         *low)
+{
+	struct cstr_view const text = jb_view(low);
+	uint64_t bits = 0;
+	int e = EINVAL;
+
+	if (text.len < 2 || text.data[0] != '0' || (text.data[1] | 0x20) != 'b')
+		return EILSEQ;
+
+	/* c->m is zero before the first multiplication. */
+	mp_size_t const limbs = collatz_plugin_parse_binary(
+		cstr_view_slice(text, 2, SIZE_MAX), c->m, &bits, &e);
+
+	if (e == EINVAL)
+		return EILSEQ;
+	if (e || bits > COLLATZ_PLUGIN_BITS - collatz_bits(c->n, c->at.limbs))
+		return E2BIG;
+
+	mp_size_t const skip = (mp_size_t)(bits / GMP_NUMB_BITS);
+	unsigned const shift = bits % GMP_NUMB_BITS;
+
+	/* The limbs of the number move up by skip limbs: libgmp shifts and
+	 * copies from the highest limb down. */
+	if (shift) {
+		mp_limb_t const high = mpn_lshift(c->n + skip, c->n,
+		                                  c->at.limbs, shift);
+
+		c->n[skip + c->at.limbs] = high;
+		if (high)
+			++c->at.limbs;
+	} else {
+		mpn_copyd(c->n + skip, c->n, c->at.limbs);
+	}
+	c->at.limbs += skip;
+	mpn_zero(c->n, skip);
+	for (mp_size_t i = 0; i < limbs; ++i)
+		c->n[i] |= c->m[i];
+	return 0;
+}
+
 /* Stores the number of the call @p c in c->n: the pseudorandom number of
  * @p bits bits for @p seed if @p bits is not 0, and else the argument
- * @p n, a JSON integer or a string of a number. The 0 bits at the low end
- * of the number are removed, and c->low is their count. Returns 0, EINVAL
- * if @p n is no number from 1 or a JSON integer over JB_UINT_MAX, or
- * ERANGE if @p n is longer than COLLATZ_PLUGIN_BITS bits.
+ * @p n, a JSON integer or a string of a number. If @p low is not nullptr,
+ * its bits are put below the number (collatz_plugin_call_below()). The
+ * 0 bits at the low end of the number are removed, and c->low is their
+ * count. Returns 0, EINVAL if @p n is no number from 1 or a JSON integer
+ * over JB_UINT_MAX, ERANGE if @p n is longer than COLLATZ_PLUGIN_BITS
+ * bits, or the error of @p low.
  */
 static int
 collatz_plugin_call_read (struct collatz_plugin_call *c,
                           struct json_object         *n,
                           uint64_t                    bits,
-                          uint64_t                    seed)
+                          uint64_t                    seed,
+                          struct json_object         *low)
 {
 	uint64_t whole = 0;
 	int e = 0;
@@ -655,9 +851,10 @@ collatz_plugin_call_read (struct collatz_plugin_call *c,
 		c->n[0] = whole;
 		c->at.limbs = 1;
 	}
+	if (!e && low)
+		e = collatz_plugin_call_below(c, low);
 	if (e)
 		return e;
-
 	c->low = mpn_scan1(c->n, 0);
 	c->at.limbs = collatz_shift(c->n, c->n, c->at.limbs, c->low);
 	return 0;
@@ -1458,9 +1655,12 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"\"description\":\"The number, from 1: a JSON integer of at "
 		"most 18446744073709551614, or a string of a number of up to "
 		"65536 bits without a sign: hexadecimal after 0x, binary after "
-		"0b, octal after 0, else decimal. The 0 bits at the low end of "
-		"n are removed before step 0. sums adds the count of the "
-		"removed bits to halvings if first is 0.\"}",
+		"0b, octal after 0, else decimal. Binary digits can be items "
+		"with spaces between them: 1^5 is 5 copies of the digit, and "
+		"(10)^5 is 5 copies of the digits in the parentheses, so "
+		"0b1^3 0 (10)^2 is 0b11101010. The 0 bits at the low end of n "
+		"are removed before step 0. sums adds the count of the removed "
+		"bits to halvings if first is 0.\"}",
 	[COLLATZ_PLUGIN_ARG_BITS] =
 		"{\"type\":\"integer\",\"minimum\":1,"
 		"\"maximum\":65536,"
@@ -1475,6 +1675,12 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"{\"type\":\"boolean\",\"default\":false,"
 		"\"description\":\"With bits: true makes a number of long runs "
 		"of equal bits.\"}",
+	[COLLATZ_PLUGIN_ARG_LOW] =
+		"{\"type\":\"string\","
+		"\"description\":\"Binary digits after 0b, in the notation of "
+		"n, that are put below the number of n or of bits: that number "
+		"is shifted left by the count of the digits, and the digits "
+		"are added. The 0 digits at the high end of low count.\"}",
 	[COLLATZ_PLUGIN_ARG_TRIPLE] =
 		"{\"type\":\"boolean\",\"default\":false,"
 		"\"description\":\"true: a step multiplies by 3 and adds "
@@ -1765,21 +1971,36 @@ collatz_plugin_start (struct mcp_slot    *slot,
 		mcp_slot_fail(slot, e);
 		return;
 	}
-	e = collatz_plugin_call_read(c, of[COLLATZ_PLUGIN_ARG_N], bits, seed);
+	e = collatz_plugin_call_read(c, of[COLLATZ_PLUGIN_ARG_N], bits, seed,
+	                             of[COLLATZ_PLUGIN_ARG_LOW]);
 	if (e) {
+		struct cstr_view text = CSTR_VIEW(
+			"The n argument must be a whole number from 1: a JSON "
+			"integer of at most 18446744073709551614, or a string "
+			"of digits without a sign, hexadecimal after 0x, "
+			"binary after 0b, octal after 0, else decimal. After "
+			"0b, 1^5 is 5 copies of the digit and (10)^5 is 5 "
+			"copies of the digits in the parentheses.");
+
+		switch (e) {
+		case ERANGE:
+			text = CSTR_VIEW("The n argument must be a number of "
+			                 "at most 65536 bits.");
+			break;
+		case EILSEQ:
+			text = CSTR_VIEW("The low argument must be a string "
+			                 "of binary digits after 0b, in the "
+			                 "notation of n.");
+			break;
+		case E2BIG:
+			text = CSTR_VIEW("The number is over 65536 bits with "
+			                 "the bits of low below it.");
+			break;
+		default:
+			break;
+		}
 		collatz_plugin_call_destroy(&c);
-		if (e == ERANGE)
-			mcp_slot_tellf(slot, TOOL_FAILED,
-			               "The n argument must be a number of at "
-			               "most %d bits.", COLLATZ_PLUGIN_BITS);
-		else
-			mcp_slot_tell(slot, CSTR_VIEW(
-				"The n argument must be a whole number from 1: "
-				"a JSON integer of at most "
-				"18446744073709551614, or a string of digits "
-				"without a sign, hexadecimal after 0x, binary "
-				"after 0b, octal after 0, else decimal."),
-			              TOOL_FAILED);
+		mcp_slot_tell(slot, text, TOOL_FAILED);
 		return;
 	}
 	*own = c;

@@ -2416,6 +2416,15 @@ pseudorandom odd number of `bits` bits, from 1 to 65536. The same `bits`,
 With `runs:true`, the number is long runs of 1 bits and of 0 bits in turn.
 `action:"number"` prints the number, so that another program can read it.
 
+After `0b`, the binary digits can be items with spaces between them: `1^5`
+is 5 copies of the digit, and `(10)^5` is 5 copies of the digits in the
+parentheses. `0b1^3 0 (10)^2` is `0b11101010`. `low` is binary digits after
+`0b`, in the same notation, that are put below the number of `n` or of
+`bits`: that number is shifted left by the count of the digits of `low`, and
+the digits are added. The 0 digits at the high end of `low` count, so `n:27,
+low:"0b0001"` is 433. With `low`, a pseudorandom number or a pattern is the
+high part of a number whose low bits are fixed.
+
 The output of an action is its result alone, as the output of a calculator:
 
 | Action | Output |
