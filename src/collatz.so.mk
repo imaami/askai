@@ -1,6 +1,7 @@
 override SRC_collatz.so := \
   collatz_plugin.c         \
   collatz.c                \
+  collatz_word.c           \
   plugin_out.c
 
 # A plugin has no constructor and no writable data of its own (plugin.h).

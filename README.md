@@ -2437,6 +2437,7 @@ The output of an action is its result alone, as the output of a calculator:
 | `number` | the number of the step `first`, in hexadecimal, such as `0x1b` |
 | `profile` | a name and a value on a line, for the steps of the output: `low`, `first`, `steps`, `stop`, `halvings`, the sum of each count, `start_bits`, `start_ones`, `start_groups`, `end_bits`, `end_ones`, `end_groups`, `peak_bits`, `peak_step` and `descent` |
 | `chains` | a line for each kind and length of a chain in the numbers of the steps: `bottom` or `inner`, `c` if a carry enters the chain and `-` if none does, the length, and the count of those chains, with a tab between two |
+| `cylinders` | a line for each leaf of the tree of `word`: the numbers whose sequence starts with the steps of a word, and whether the number after those steps is less |
 
 The output starts at the step `first`, 0 by default, and ends after `steps`
 steps, by default at the end of the sequence. The steps before `first` are
@@ -2530,6 +2531,74 @@ each length in the numbers of the steps: the chain at the low end of a
 number (`bottom`), which the + 1 enters, and the chains above it (`inner`).
 A bottom chain of k groups makes 2k halvings, or 2k + 1 if a longer group is
 one 0 bit above the chain.
+
+`cylinders` is about the numbers whose sequence starts with a word. A word
+is the halvings of the first steps of a sequence: the sequence of 27 starts
+with the word 1, 2, 1. With K the steps of a word and A the sum of its
+halvings, every number n whose sequence starts with the word has
+
+```
+2^A T^K(n) = 3^K n + b
+```
+
+where T^K(n) is the number after the K steps, and b is the same for all of
+those numbers. They are the odd numbers of one class modulo 2^(A+1). With d
+= 2^A - 3^K > 0, T^K(n) < n for the numbers n > b / d of the class. The
+numbers of the class up to b / d are its exceptions. With d < 0, T^K(n) > n
+for every number of the class. b / d is the rational number whose sequence
+repeats the word without end.
+
+The tree of a word is the words that start with it. A word with d > 0 is a
+leaf, `down`. A word with d <= 0 is `open`. Below an open word are the words
+with one more step. Those of them with d > 0 are one leaf, a tail: its last
+step is some number of halvings or more. An open word of `depth` steps more
+than `word` is a leaf too. Every odd number of the class of `word` is in the
+class of exactly one leaf.
+
+`cylinders` prints a line for each leaf, with a tab between two of:
+
+- `open` or `down`.
+- K, the steps of the word of the leaf.
+- B: the class of the leaf is a class modulo 2^B.
+- The word: the halvings of each step with a comma between two, and `+`
+  after the last one for a tail. `-` for the empty word.
+- The class as `0b` and B binary digits: the lowest B bits of each of its
+  numbers.
+- b and d of the word in hexadecimal.
+- The exceptions of a `down` leaf in hexadecimal, with a comma between two,
+  and `=` after a number n with T^K(n) = n. `-` if the class has none, and
+  for an open leaf.
+
+`depth:3` without `word` prints the leaves of the tree of the empty word,
+whose class is the odd numbers:
+
+```
+open	3	4	1,1,1	0b1111	0x13	-0x13	-
+open	3	5	1,1,2	0b00111	0x13	-0xb	-
+down	3	5	1,1,3+	0b10111	0x13	0x5	-
+open	3	5	1,2,1	0b11011	0x17	-0xb	-
+down	3	5	1,2,2+	0b01011	0x17	0x5	-
+down	2	4	1,3+	0b0011	0x5	0x7	-
+down	1	2	2+	0b01	0x1	0x1	0x1=
+```
+
+The third line: the sequence of every number whose lowest 5 bits are 10111
+starts with steps of 1, 1, and 3 or more halvings, and the number after
+those 3 steps is less than the number. The last line: the numbers 1, 5, 9
+and so on are less after one step, except the number 1, which is 1 after
+every step. The first line: the number after 3 steps is greater for every
+number whose lowest 4 bits are 1111.
+
+`word` is written `repeat` times in a row. `first` and `count` select the
+leaves of the output. A word is at most 2048 steps with `repeat` and
+`depth`, and at most 4095 halvings. A request of a client contains at most
+1024 JSON values by default (`max-values`), so a longer word is written with
+`repeat`. The class of a leaf is a number for the other actions: as `n`, or
+as `low` below a pseudorandom number or below a pattern of binary digits.
+The sequence of each such number starts with the word. A leaf of a word of
+20 steps is computed in under a microsecond, and a leaf of a word of 2048
+steps in 0.1 milliseconds. A leaf before `first` is not computed: the tool
+passes 5 million such leaves in 0.1 seconds.
 
 A call computes its sequence in slices of a quarter of a millisecond. The
 calls of other clients run between the slices. The sequence of a number of

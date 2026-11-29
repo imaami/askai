@@ -42,9 +42,14 @@
  * - chains: a line for each kind and length of a chain that the numbers of
  *   the steps contain, with the count of those chains
  *   (collatz_plugin_call_chains()).
+ * - cylinders: a line for each leaf of the tree of a word, which
+ *   src/collatz_word.h defines (collatz_plugin_call_leaf()). This action
+ *   computes no sequence: its call contains the argument word in place of
+ *   a number.
  *
  * The output starts at the step first and ends after steps steps. The
- * steps before first are computed and not printed.
+ * steps before first are computed and not printed. The output of cylinders
+ * starts at the leaf first and ends after count leaves.
  *
  * The number of a call is the argument n, or a pseudorandom number of the
  * length bits (collatz_plugin_random()). n is a JSON integer of at most
@@ -62,11 +67,13 @@
  * number of up to about 100 bits. If the output is not complete then, the
  * call parks, and each step() of the kind runs a slice of
  * COLLATZ_PLUGIN_SLICE nanoseconds. A slice ends between two steps of the
- * sequence, so it can be longer by the time of one step of the sequence.
- * That time is in the comment of collatz_plugin_call_print(). The memory
- * of a call is one struct collatz_plugin_call, and for rows and images
- * the two rows. The plugin defines no options and creates no instances.
- * check_collatz (tests/askai.py) runs it.
+ * sequence, or between two leaves of a tree, so it can be longer by the
+ * time of one step or of one leaf. Those times are in the comments of
+ * collatz_plugin_call_print() and collatz_plugin_call_leaves(). The
+ * memory of a call is one struct collatz_plugin_call, and for rows and
+ * images the two rows, for chains the counts of the chains, and for
+ * cylinders the tree. The plugin defines no options and creates no
+ * instances. check_collatz (tests/askai.py) runs it.
  */
 #include <ctype.h>
 #include <errno.h>
@@ -78,6 +85,7 @@
 
 #include "clk.h"
 #include "collatz.h"
+#include "collatz_word.h"
 #include "compat.h"
 #include "jb.h"
 #include "plugin.h"
@@ -127,6 +135,9 @@ static_assert(JB_UINT_MAX == UINT64_C(18446744073709551614)
               && COLLATZ_PLUGIN_COLUMNS == 16, "the texts of the tool");
 static_assert(COLLATZ_PLUGIN_COLUMNS * (UTIL_DECIMAL + 1)
               <= COLLATZ_PLUGIN_LINE, "a line of table");
+static_assert(COLLATZ_WORD_LIMBS <= COLLATZ_PLUGIN_LIMBS
+              && COLLATZ_WORD_STEPS == 2048 && COLLATZ_WORD_BITS == 4096,
+              "the numbers of a word in the limbs of a call, and the texts");
 
 /* The arguments of the tool: X(ID, name). */
 #define COLLATZ_PLUGIN_ARG_LIST(X) \
@@ -136,9 +147,13 @@ static_assert(COLLATZ_PLUGIN_COLUMNS * (UTIL_DECIMAL + 1)
         X(SEED,   "seed")          \
         X(RUNS,   "runs")          \
         X(LOW,    "low")           \
+        X(WORD,   "word")          \
+        X(REPEAT, "repeat")        \
+        X(DEPTH,  "depth")         \
         X(TRIPLE, "triple")        \
         X(FIRST,  "first")         \
         X(STEPS,  "steps")         \
+        X(COUNT,  "count")         \
         X(ABS,    "abs")           \
         X(COLUMNS, "columns")      \
         X(OFFSET, "offset")
@@ -159,27 +174,33 @@ static struct cstr_view const collatz_plugin_arg_names[] = {
 
 enum : uint32_t {
 	/* The arguments that a call of every action can contain. */
-	COLLATZ_PLUGIN_COMMON  = A(ACTION) | A(LOW) | A(TRIPLE) | A(FIRST)
-	                         | A(OFFSET),
+	COLLATZ_PLUGIN_COMMON   = A(ACTION) | A(FIRST) | A(OFFSET),
+	/* The arguments that a call of an action of a sequence can contain
+	 * beside its number. */
+	COLLATZ_PLUGIN_SEQUENCE = A(LOW) | A(TRIPLE),
 	/* The arguments of a pseudorandom number, in place of n. */
-	COLLATZ_PLUGIN_RANDOM  = A(BITS) | A(SEED) | A(RUNS),
+	COLLATZ_PLUGIN_RANDOM   = A(BITS) | A(SEED) | A(RUNS),
 	/* The arguments whose values are true or false. */
-	COLLATZ_PLUGIN_TOGGLES = A(RUNS) | A(TRIPLE) | A(ABS),
+	COLLATZ_PLUGIN_TOGGLES  = A(RUNS) | A(TRIPLE) | A(ABS),
 };
 
 /* The actions of the tool: X(ID, name, more). more is the arguments that
- * a call of the action can contain beside the number and
- * COLLATZ_PLUGIN_COMMON.
+ * a call of the action can contain beside COLLATZ_PLUGIN_COMMON. A(N) in
+ * more is an action of a sequence: a call contains the number of the
+ * sequence, as n or as the arguments of a pseudorandom number, and can
+ * contain COLLATZ_PLUGIN_SEQUENCE.
  */
-#define COLLATZ_PLUGIN_ACTION_LIST(X)                   \
-        X(SUMS,    "sums",    A(STEPS))                 \
-        X(TABLE,   "table",   A(STEPS) | A(COLUMNS))    \
-        X(GROUPS,  "groups",  A(STEPS) | A(ABS))        \
-        X(ROWS,    "rows",    A(STEPS) | A(ABS))        \
-        X(IMAGES,  "images",  A(STEPS) | A(ABS))        \
-        X(NUMBER,  "number",  0)                        \
-        X(PROFILE, "profile", A(STEPS))                 \
-        X(CHAINS,  "chains",  A(STEPS))
+#define COLLATZ_PLUGIN_ACTION_LIST(X)                              \
+        X(SUMS,      "sums",      A(N) | A(STEPS))                 \
+        X(TABLE,     "table",     A(N) | A(STEPS) | A(COLUMNS))    \
+        X(GROUPS,    "groups",    A(N) | A(STEPS) | A(ABS))        \
+        X(ROWS,      "rows",      A(N) | A(STEPS) | A(ABS))        \
+        X(IMAGES,    "images",    A(N) | A(STEPS) | A(ABS))        \
+        X(NUMBER,    "number",    A(N))                            \
+        X(PROFILE,   "profile",   A(N) | A(STEPS))                 \
+        X(CHAINS,    "chains",    A(N) | A(STEPS))                 \
+        X(CYLINDERS, "cylinders", A(WORD) | A(REPEAT) | A(DEPTH)   \
+                                  | A(COUNT))
 
 #define COLLATZ_PLUGIN_ACTION_ENUM(id, ...) COLLATZ_PLUGIN_##id,
 enum collatz_plugin_action : uint16_t {
@@ -620,8 +641,9 @@ collatz_plugin_random (mp_limb_t *n,
  * the number.
  */
 struct collatz_plugin_at {
-	uint64_t  t;      /* the step of the number: the multiplications
-	                     before the number */
+	/* The step of the number: the multiplications before the number.
+	 * For cylinders, the number of the next leaf of the tree. */
+	uint64_t  t;
 	/* In a call with abs, the halvings that move the bits of the number
 	 * to the left in the output: for groups the halvings of the steps
 	 * before the number, and for rows and images the halvings from the
@@ -638,6 +660,8 @@ enum collatz_plugin_phase : uint16_t {
 	                            width of the rows */
 	COLLATZ_PLUGIN_PRINT,    /* appends the output of each step, and
 	                            multiplies the number */
+	COLLATZ_PLUGIN_LEAVES,   /* for cylinders: appends the line of each
+	                            leaf of the tree */
 	COLLATZ_PLUGIN_DONE,     /* the output is complete */
 };
 
@@ -652,9 +676,12 @@ struct collatz_plugin_call {
 	 * the chains of that length of each kind. Else nullptr. */
 	uint64_t                  (*chains)[COLLATZ_PLUGIN_CHAIN_KINDS];
 	size_t                      lengths;
-	uint64_t                    first;    /* the first step of the output */
-	uint64_t                    end;      /* the step after the last step
-	                                         of the output */
+	/* For cylinders: the tree of the word of the call. Else nullptr. */
+	struct collatz_word_tree   *tree;
+	/* The first step of the output, and the step after its last step.
+	 * For cylinders, the first leaf and the leaf after the last one. */
+	uint64_t                    first;
+	uint64_t                    end;
 	uint64_t                    width;    /* columns of the widest row */
 	uint64_t                    low;      /* the 0 bits that were removed
 	                                         from the low end of n */
@@ -735,8 +762,8 @@ collatz_plugin_call_create (struct mcp_slot            *slot,
 	return c;
 }
 
-/* Frees the call @p *p_call with its rows and its counts of chains, and
- * sets @p *p_call to nullptr.
+/* Frees the call @p *p_call with its rows, its counts of chains and its
+ * tree, and sets @p *p_call to nullptr.
  */
 static void
 collatz_plugin_call_destroy (struct collatz_plugin_call **p_call)
@@ -749,6 +776,8 @@ collatz_plugin_call_destroy (struct collatz_plugin_call **p_call)
 	c->rows = nullptr;
 	free(c->chains);
 	c->chains = nullptr;
+	free(c->tree);
+	c->tree = nullptr;
 	free(c);
 	*p_call = nullptr;
 }
@@ -1080,26 +1109,207 @@ collatz_plugin_call_table (struct collatz_plugin_call *c,
 	collatz_plugin_call_put(c, at, (size_t)(line + sizeof line - at));
 }
 
-/* Appends the number of @p c in hexadecimal to the output of @p c, as
- * 0x1b.
+/* Appends the @p limbs limbs at @p n in hexadecimal to the output of
+ * @p c, as 0x1b, or as 0x0 for no limbs.
  */
 static void
-collatz_plugin_call_hex (struct collatz_plugin_call *c)
+collatz_plugin_call_hex (struct collatz_plugin_call *c,
+                         mp_srcptr                   n,
+                         mp_size_t                   limbs)
 {
+	if (!limbs) {
+		collatz_plugin_call_put(c, "0x0", 3);
+		return;
+	}
+
 	/* The zeros above the highest 1 bit of the highest limb are not
 	 * printed. */
-	size_t skip = stdc_leading_zeros(c->n[c->at.limbs - 1]) / 4U;
+	size_t skip = stdc_leading_zeros(n[limbs - 1]) / 4U;
 
 	collatz_plugin_call_put(c, "0x", 2);
-	for (mp_size_t i = c->at.limbs; i--; skip = 0) {
+	for (mp_size_t i = limbs; i--; skip = 0) {
 		char digits[GMP_NUMB_BITS / 4];
-		mp_limb_t limb = c->n[i];
+		mp_limb_t limb = n[i];
 
 		for (size_t k = sizeof digits; k--; limb >>= 4U)
 			digits[k] = "0123456789abcdef"[limb & 15U];
 		collatz_plugin_call_put(c, digits + skip, sizeof digits - skip);
 	}
+}
+
+/* Appends the lowest @p bits bits of the @p limbs limbs at @p n in binary
+ * to the output of @p c, as 0b0011: @p bits digits, with zeros for the
+ * bits above the limbs.
+ */
+static void
+collatz_plugin_call_bits (struct collatz_plugin_call *c,
+                          mp_srcptr                   n,
+                          mp_size_t                   limbs,
+                          uint64_t                    bits)
+{
+	collatz_plugin_call_put(c, "0b", 2);
+	for (mp_size_t i = (mp_size_t)((bits + GMP_NUMB_BITS - 1)
+	                               / GMP_NUMB_BITS); i--; ) {
+		char digits[GMP_NUMB_BITS];
+		mp_limb_t limb = i < limbs ? n[i] : 0;
+
+		/* The digits of the highest limb are the bits of the
+		 * number in it. */
+		size_t const skip = (uint64_t)(i + 1) * GMP_NUMB_BITS > bits
+		                    ? (uint64_t)(i + 1) * GMP_NUMB_BITS - bits
+		                    : 0;
+
+		for (size_t k = sizeof digits; k--; limb >>= 1U)
+			digits[k] = (char)('0' + (limb & 1U));
+		collatz_plugin_call_put(c, digits + skip, sizeof digits - skip);
+	}
+}
+
+/* Appends the line of the leaf of the tree of @p c to the output of @p c,
+ * with a tab between two of:
+ *
+ * - open or down: down if d > 0 for the word of the leaf.
+ * - the steps K of the word.
+ * - the bits B of the modulus 2^B of the class of the leaf.
+ * - the word: the halvings of its steps with a comma between two, and a +
+ *   after the last one if the leaf is the tail of the word. - for the
+ *   empty word.
+ * - the class: the lowest B bits of each of its numbers, in binary.
+ * - b and d of the word in hexadecimal, d with a - if it is negative.
+ * - for a leaf with d > 0, the exceptions of the class in hexadecimal with
+ *   a comma between two, and = after a number n with T^K(n) = n. - if
+ *   the class has none, and for an open leaf.
+ *
+ * The exceptions are among the numbers of the class up to b / d
+ * (collatz_word.h). The numbers of the class are computed from the least
+ * one up to the first number over b / d.
+ */
+static void
+collatz_plugin_call_leaf (struct collatz_plugin_call *c)
+{
+	struct collatz_word_tree const *const t = c->tree;
+	struct collatz_word const w = collatz_word_tree_word(t);
+	uint32_t const bits = t->tail ? w.halvings : w.halvings + 1;
+	char text[2 * (UTIL_DECIMAL + 1)];
+	char *at = collatz_plugin_field(text + sizeof text, bits);
+
+	at = collatz_plugin_field(at, w.steps);
+	collatz_plugin_call_put(c, t->down ? "down\t" : "open\t", 5);
+	collatz_plugin_call_put(c, at, (size_t)(text + sizeof text - at));
+
+	/* The halvings of each step, with a comma after them, or after the
+	 * last step a + for a tail and nothing for a word. */
+	for (uint32_t i = 0; i < w.steps; ++i) {
+		char *const end = text + sizeof text - 1;
+		bool const last = i + 1 == w.steps;
+
+		*end = last ? '+' : ',';
+		at = end - util_decimal(end, t->word[i], 0).len;
+		collatz_plugin_call_put(c, at, (size_t)(end - at));
+		if (!last || t->tail)
+			collatz_plugin_call_put(c, end, 1);
+	}
+	if (!w.steps)
+		collatz_plugin_call_put(c, "-", 1);
+	collatz_plugin_call_put(c, "\t", 1);
+
+	/* c->n and c->m are no numbers of a sequence in a call of
+	 * cylinders. The least number of the class is in c->n. */
+	mp_size_t limbs = collatz_word_class(&w, t->tail, c->n);
+
+	collatz_plugin_call_bits(c, c->n, limbs, bits);
+	collatz_plugin_call_put(c, "\t", 1);
+	collatz_plugin_call_hex(c, w.b, w.b_limbs);
+	collatz_plugin_call_put(c, "\t", 1);
+	if (collatz_word_sign(&w) < 0)
+		collatz_plugin_call_put(c, "-", 1);
+	collatz_plugin_call_hex(c, c->m, collatz_word_gap(&w, c->m));
+	collatz_plugin_call_put(c, "\t", 1);
+
+	mp_size_t const top = bits / GMP_NUMB_BITS;
+	mp_limb_t const bit = (mp_limb_t)1 << bits % GMP_NUMB_BITS;
+	bool none = true;
+
+	for (unsigned so = 0; t->down && !(so & COLLATZ_WORD_ABOVE); ) {
+		so = collatz_word_descent(&w, c->n, limbs);
+		if (so & COLLATZ_WORD_KEPT) {
+			if (!none)
+				collatz_plugin_call_put(c, ",", 1);
+			collatz_plugin_call_hex(c, c->n, limbs);
+			if (so & COLLATZ_WORD_CYCLE)
+				collatz_plugin_call_put(c, "=", 1);
+			none = false;
+		}
+
+		/* The next number of the class: 2^bits more. */
+		while (limbs <= top)
+			c->n[limbs++] = 0;
+		if (mpn_add_1(c->n + top, c->n + top, limbs - top, bit))
+			c->n[limbs++] = 1;
+	}
+	if (none)
+		collatz_plugin_call_put(c, "-", 1);
 	collatz_plugin_call_put(c, "\n", 1);
+}
+
+/* The phase leaves, for cylinders: moves the tree of @p c to its next
+ * leaf, and appends the line of the leaf if it is a leaf of the output.
+ * c->at.t is the number of the leaf. Returns 0, or the error of the
+ * output.
+ *
+ * The time of a leaf with its line is under 1 us for a word of 20 steps,
+ * 3 us for 100 steps and 0.1 ms for COLLATZ_WORD_STEPS steps. A leaf
+ * before the first leaf of the output is not computed, and is passed in
+ * 21 ns (Ryzen 9 5950X, clang 23 with -O3).
+ */
+static int
+collatz_plugin_call_leaves (struct collatz_plugin_call *c)
+{
+	if (c->at.t == c->end || !collatz_word_tree_next(c->tree)) {
+		c->phase = COLLATZ_PLUGIN_DONE;
+		return 0;
+	}
+	if (c->at.t >= c->first)
+		collatz_plugin_call_leaf(c);
+	if (c->out.e)
+		return c->out.e;
+	++c->at.t;
+	return 0;
+}
+
+/* Stores the tree of the word @p word in the call @p c of cylinders: an
+ * array of the halvings of each step, or nullptr for the empty word, each
+ * @p repeat times in a row, with words of up to @p depth steps more.
+ * Returns 0, ENOMEM, EDOM if @p word is no array of whole numbers from 1
+ * to COLLATZ_WORD_BITS - 1, or EOVERFLOW if the word is over
+ * COLLATZ_WORD_STEPS - @p depth steps or over COLLATZ_WORD_BITS - 1
+ * halvings.
+ */
+static int
+collatz_plugin_call_words (struct collatz_plugin_call *c,
+                           struct json_object         *word,
+                           uint32_t                    repeat,
+                           uint32_t                    depth)
+{
+	uint32_t halvings[COLLATZ_WORD_STEPS];
+	size_t const steps = jb_len(word);
+
+	if (word && !json_object_is_type(word, json_type_array))
+		return EDOM;
+	if (steps > COLLATZ_WORD_STEPS)
+		return EOVERFLOW;
+	for (size_t i = 0; i < steps; ++i) {
+		halvings[i] = (uint32_t)jb_count(jb_at(word, i),
+		                                 COLLATZ_WORD_BITS - 1);
+		if (!halvings[i])
+			return EDOM;
+	}
+	c->tree = malloc(sizeof *c->tree);
+	if (!c->tree)
+		return ENOMEM;
+	c->phase = COLLATZ_PLUGIN_LEAVES;
+	return collatz_word_tree_init(c->tree, halvings, steps, repeat, depth)
+	       ? EOVERFLOW : 0;
 }
 
 /* Appends a line of sums or of profile to the output of @p c: @p name in
@@ -1351,7 +1561,8 @@ collatz_plugin_call_seek (struct collatz_plugin_call *c)
 
 	switch (c->action) {
 	case COLLATZ_PLUGIN_NUMBER:
-		collatz_plugin_call_hex(c);
+		collatz_plugin_call_hex(c, c->n, c->at.limbs);
+		collatz_plugin_call_put(c, "\n", 1);
 		c->phase = COLLATZ_PLUGIN_DONE;
 		break;
 	case COLLATZ_PLUGIN_ROWS:
@@ -1531,9 +1742,13 @@ collatz_plugin_call_fail (struct collatz_plugin_call const *c,
 		break;
 	case EFBIG:
 		mcp_slot_tellf(c->out.slot, TOOL_FAILED,
-		               "The output is over %u bytes at step %" PRIu64
-		               ". Pass first and steps for a part of the "
-		               "sequence.", TOOL_OUTPUT_MAX, c->at.t);
+		               c->tree ? "The output is over %u bytes at leaf %"
+		                         PRIu64 ". Pass first and count for a "
+		                         "part of the leaves."
+		                       : "The output is over %u bytes at step %"
+		                         PRIu64 ". Pass first and steps for a "
+		                         "part of the sequence.",
+		               TOOL_OUTPUT_MAX, c->at.t);
 		break;
 	default:
 		mcp_slot_fail(c->out.slot, e);
@@ -1563,6 +1778,9 @@ collatz_plugin_call_slice (struct collatz_plugin_call *c,
 			break;
 		case COLLATZ_PLUGIN_PRINT:
 			e = collatz_plugin_call_print(c);
+			break;
+		case COLLATZ_PLUGIN_LEAVES:
+			e = collatz_plugin_call_leaves(c);
 			break;
 		case COLLATZ_PLUGIN_DONE:
 			break;
@@ -1611,6 +1829,22 @@ collatz_plugin_drop (struct mcp_slot *slot)
 	*own = nullptr;
 }
 
+/* Returns the arguments that a call of the action @p action can contain.
+ * The number of an action of a sequence is the arguments of a pseudorandom
+ * number with @p random, and else n.
+ */
+static uint32_t
+collatz_plugin_takes (size_t action,
+                      bool   random)
+{
+	uint32_t const more = collatz_plugin_more[action];
+
+	if (!(more & A(N)))
+		return COLLATZ_PLUGIN_COMMON | more;
+	return COLLATZ_PLUGIN_COMMON | COLLATZ_PLUGIN_SEQUENCE | (more & ~A(N))
+	       | (random ? COLLATZ_PLUGIN_RANDOM : A(N));
+}
+
 /* The schema of each argument, as JSON. Each text is a string literal of
  * its own: the translation limits of C require a compiler to accept a
  * literal of 4095 bytes and no more, and -Wpedantic warns of a longer one.
@@ -1639,17 +1873,30 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"a value on a line: low (the 0 bits removed from n), first, "
 		"steps, stop (one if the number after the last step is 1, else "
 		"steps), halvings, the sum of each count from bits to extra "
-		"(see columns), start_bits, start_ones, start_groups (the number of step "
-		"first), end_bits, end_ones, end_groups (the number after the "
-		"last step), peak_bits and peak_step (the largest number of "
-		"the output, and its step), descent (the first step whose "
-		"number is less than the number of step first, or -). chains: "
-		"a line for each kind and length of a chain in the numbers of "
-		"the steps, with tabs: bottom or inner, c if a carry enters "
-		"the chain, else -, length, count. A chain is groups of one "
-		"bit in a row with a gap of one 0 bit between two, and its "
-		"length is the number of the groups. A bottom chain starts at "
-		"bit 0.\"}",
+		"(see columns), start_bits, start_ones, start_groups (the "
+		"number of step first), end_bits, end_ones, end_groups (the "
+		"number after the last step), peak_bits and peak_step (the "
+		"largest number of the output, and its step), descent (the "
+		"first step whose number is less than the number of step "
+		"first, or -). chains: a line for each kind and length of a "
+		"chain in the numbers of the steps, with tabs: bottom or "
+		"inner, c if a carry enters the chain, else -, length, count. "
+		"A chain is groups of one bit in a row with a gap of one 0 bit "
+		"between two, and its length is the number of the groups. A "
+		"bottom chain starts at bit 0. cylinders: a line for each leaf "
+		"of the tree of word, with tabs: open or down, steps K, bits "
+		"B, word, class, b, d, exceptions. class is B binary digits: "
+		"the sequence of every odd number n whose lowest B bits are "
+		"the class starts with the K steps of word, where + after the "
+		"last halvings is that many or more. For those n, 2^A T^K(n) = "
+		"3^K n + b, with T^K(n) the number after the K steps and A the "
+		"halvings of the word, and d = 2^A - 3^K. b and d are "
+		"hexadecimal. down: d > 0, and T^K(n) < n for every such n but "
+		"the exceptions (hexadecimal, = after a number with T^K(n) = "
+		"n, - for none). open: d <= 0, and T^K(n) > n. The leaves of "
+		"an open word with depth left are the leaves of the words with "
+		"one more step, and those of them with d > 0 are one leaf with "
+		"+.\"}",
 	[COLLATZ_PLUGIN_ARG_N] =
 		"{\"type\":[\"integer\",\"string\"],"
 		"\"description\":\"The number, from 1: a JSON integer of at "
@@ -1681,6 +1928,20 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"n, that are put below the number of n or of bits: that number "
 		"is shifted left by the count of the digits, and the digits "
 		"are added. The 0 digits at the high end of low count.\"}",
+	[COLLATZ_PLUGIN_ARG_WORD] =
+		"{\"type\":\"array\",\"items\":{\"type\":\"integer\","
+		"\"minimum\":1,\"maximum\":4095},"
+		"\"description\":\"For cylinders: a word, the halvings of "
+		"each of the first steps of a sequence, such as [1,1,2]. The "
+		"default is the empty word.\"}",
+	[COLLATZ_PLUGIN_ARG_REPEAT] =
+		"{\"type\":\"integer\",\"minimum\":1,\"default\":1,"
+		"\"description\":\"For cylinders: the word is this many "
+		"copies of word in a row.\"}",
+	[COLLATZ_PLUGIN_ARG_DEPTH] =
+		"{\"type\":\"integer\",\"minimum\":0,\"default\":0,"
+		"\"description\":\"For cylinders: the most steps of a word "
+		"of the tree after the steps of word.\"}",
 	[COLLATZ_PLUGIN_ARG_TRIPLE] =
 		"{\"type\":\"boolean\",\"default\":false,"
 		"\"description\":\"true: a step multiplies by 3 and adds "
@@ -1690,11 +1951,16 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"{\"type\":\"integer\",\"minimum\":0,\"default\":0,"
 		"\"description\":\"The first step of the output. The steps "
 		"before first are computed and not printed. If the sequence "
-		"ends before first, the output starts at the number 1.\"}",
+		"ends before first, the output starts at the number 1. For "
+		"cylinders: the first leaf of the output.\"}",
 	[COLLATZ_PLUGIN_ARG_STEPS] =
 		"{\"type\":\"integer\",\"minimum\":1,"
 		"\"description\":\"The most steps of the output. The default "
 		"is every step to the end of the sequence.\"}",
+	[COLLATZ_PLUGIN_ARG_COUNT] =
+		"{\"type\":\"integer\",\"minimum\":1,"
+		"\"description\":\"For cylinders: the most leaves of the "
+		"output. The default is every leaf from first on.\"}",
 	[COLLATZ_PLUGIN_ARG_ABS] =
 		"{\"type\":\"boolean\",\"default\":false,"
 		"\"description\":\"For rows and images: false puts the lowest "
@@ -1721,26 +1987,29 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 
 /* Returns the definition of collatz as a new reference, or nullptr if
  * json-c cannot allocate memory. Its _meta.askai.takes lists the arguments
- * that a call of each action can contain, for the completion of clients: a
- * set with n, and a set with the arguments of a pseudorandom number.
+ * that a call of each action can contain, for the completion of clients
+ * (collatz_plugin_takes()).
  */
 static struct json_object *
 collatz_plugin_definition (void const *service)
 {
 	(void)service;
 
-	static uint32_t const numbers[] = { A(N), COLLATZ_PLUGIN_RANDOM };
-	struct jb_form forms[array_size(numbers) * COLLATZ_PLUGIN_ACTIONS];
+	struct jb_form forms[2 * COLLATZ_PLUGIN_ACTIONS];
 	size_t n = 0;
 
+	/* An action of a sequence is in a set with n, and in a set with the
+	 * arguments of a pseudorandom number. */
 	for (size_t i = 0; i < COLLATZ_PLUGIN_ACTIONS; ++i)
-		for (size_t k = 0; k < array_size(numbers); ++k)
+		for (unsigned random = 0; random < 2; ++random) {
+			if (random && !(collatz_plugin_more[i] & A(N)))
+				break;
 			forms[n++] = (struct jb_form){
-				.args   = (COLLATZ_PLUGIN_COMMON | numbers[k]
-				           | collatz_plugin_more[i])
+				.args   = collatz_plugin_takes(i, random)
 				          & ~A(ACTION),
 				.action = i,
 			};
+		}
 
 	struct json_object *takes =
 		jb_takes(collatz_plugin_action_names, collatz_plugin_arg_names,
@@ -1812,8 +2081,9 @@ collatz_plugin_columns (struct json_object *val,
 }
 
 /* Starts a call of collatz in @p slot with the arguments @p args: checks
- * the arguments of the action, creates the call with its number, and runs
- * the first slice. The call parks if the slice does not end it.
+ * the arguments of the action, creates the call with its number or with
+ * the tree of its word, and runs the first slice. The call parks if the
+ * slice does not end it.
  */
 static void
 collatz_plugin_start (struct mcp_slot    *slot,
@@ -1856,20 +2126,22 @@ collatz_plugin_start (struct mcp_slot    *slot,
 	}
 
 	char const *const name = collatz_plugin_action_names[action].data;
-
-	if ((seen & A(N)) && (seen & A(BITS))) {
-		mcp_slot_tellf(slot, TOOL_FAILED,
-		               "%s takes one number: n, or bits.", name);
-		return;
-	}
+	bool const sequence = collatz_plugin_more[action] & A(N);
 
 	/* The number of a call is n, or the arguments of a pseudorandom
 	 * number if the call contains bits. */
 	bool const random = seen & A(BITS);
-	uint64_t const needs = A(ACTION) | (random ? A(BITS) : A(N));
-	uint64_t const takes = COLLATZ_PLUGIN_COMMON
-	                       | collatz_plugin_more[action]
-	                       | (random ? COLLATZ_PLUGIN_RANDOM : A(N));
+	uint64_t needs = A(ACTION);
+
+	if (sequence && random && (seen & A(N))) {
+		mcp_slot_tellf(slot, TOOL_FAILED,
+		               "%s takes one number: n, or bits.", name);
+		return;
+	}
+	if (sequence)
+		needs |= random ? A(BITS) : A(N);
+
+	uint64_t const takes = collatz_plugin_takes(action, random);
 	uint64_t const wrong = (needs & ~seen) | (seen & ~takes);
 
 	if (wrong) {
@@ -1899,26 +2171,32 @@ collatz_plugin_start (struct mcp_slot    *slot,
 			on |= UINT32_C(1) << arg;
 	}
 
-	/* A sequence without + 1 never ends, so the default of steps is 1. */
+	/* The output is at most most steps from the step first, or for
+	 * cylinders at most most leaves from the leaf first. A sequence
+	 * without + 1 never ends, so the default of steps is 1. */
+	enum collatz_plugin_arg const count = sequence
+	                                      ? COLLATZ_PLUGIN_ARG_STEPS
+	                                      : COLLATZ_PLUGIN_ARG_COUNT;
 	uint64_t first = 0;
-	uint64_t steps = on & A(TRIPLE) ? 1 : UINT64_MAX;
+	uint64_t most = on & A(TRIPLE) ? 1 : UINT64_MAX;
 
-	if (seen & A(STEPS))
-		steps = jb_count(of[COLLATZ_PLUGIN_ARG_STEPS], JB_UINT_MAX);
-	if (!steps
+	if (seen >> count & 1)
+		most = jb_count(of[count], JB_UINT_MAX);
+	if (!most
 	    || ((seen & A(FIRST))
 	        && jb_uint_checked(of[COLLATZ_PLUGIN_ARG_FIRST], JB_UINT_MAX,
 	                           &first))) {
-		mcp_slot_tell(slot, CSTR_VIEW(
-			"first must be a whole number from 0, and steps a "
-			"whole number from 1, each at most "
-			"18446744073709551614."), TOOL_FAILED);
+		mcp_slot_tellf(slot, TOOL_FAILED,
+		               "first must be a whole number from 0, and %s a "
+		               "whole number from 1, each at most "
+		               "18446744073709551614.",
+		               collatz_plugin_arg_names[count].data);
 		return;
 	}
 
 	/* The step after the last step of the output, at most UINT64_MAX. */
-	uint64_t const end = steps > UINT64_MAX - first ? UINT64_MAX
-	                                                : first + steps;
+	uint64_t const end = most > UINT64_MAX - first ? UINT64_MAX
+	                                               : first + most;
 	uint64_t const bits = jb_count(of[COLLATZ_PLUGIN_ARG_BITS],
 	                               COLLATZ_PLUGIN_BITS);
 	uint64_t seed = 0;
@@ -1932,6 +2210,22 @@ collatz_plugin_start (struct mcp_slot    *slot,
 		               "from 1 to %d, and seed a whole number from 0 "
 		               "to 18446744073709551614.",
 		               COLLATZ_PLUGIN_BITS);
+		return;
+	}
+
+	uint64_t repeat = 1;
+	uint64_t depth = 0;
+
+	if (seen & A(REPEAT))
+		repeat = jb_count(of[COLLATZ_PLUGIN_ARG_REPEAT],
+		                  COLLATZ_WORD_STEPS);
+	if (!repeat
+	    || ((seen & A(DEPTH))
+	        && jb_uint_checked(of[COLLATZ_PLUGIN_ARG_DEPTH],
+	                           COLLATZ_WORD_STEPS, &depth))) {
+		mcp_slot_tell(slot, CSTR_VIEW(
+			"repeat must be a whole number from 1 to 2048, and "
+			"depth a whole number from 0 to 2048."), TOOL_FAILED);
 		return;
 	}
 
@@ -1971,18 +2265,28 @@ collatz_plugin_start (struct mcp_slot    *slot,
 		mcp_slot_fail(slot, e);
 		return;
 	}
-	e = collatz_plugin_call_read(c, of[COLLATZ_PLUGIN_ARG_N], bits, seed,
-	                             of[COLLATZ_PLUGIN_ARG_LOW]);
+
+	/* The number of a sequence, or the tree of a word. */
+	e = sequence
+	    ? collatz_plugin_call_read(c, of[COLLATZ_PLUGIN_ARG_N], bits, seed,
+	                               of[COLLATZ_PLUGIN_ARG_LOW])
+	    : collatz_plugin_call_words(c, of[COLLATZ_PLUGIN_ARG_WORD],
+	                                (uint32_t)repeat, (uint32_t)depth);
 	if (e) {
-		struct cstr_view text = CSTR_VIEW(
-			"The n argument must be a whole number from 1: a JSON "
-			"integer of at most 18446744073709551614, or a string "
-			"of digits without a sign, hexadecimal after 0x, "
-			"binary after 0b, octal after 0, else decimal. After "
-			"0b, 1^5 is 5 copies of the digit and (10)^5 is 5 "
-			"copies of the digits in the parentheses.");
+		struct cstr_view text = {};
 
 		switch (e) {
+		case EINVAL:
+			text = CSTR_VIEW(
+				"The n argument must be a whole number from 1: "
+				"a JSON integer of at most "
+				"18446744073709551614, or a string of digits "
+				"without a sign, hexadecimal after 0x, binary "
+				"after 0b, octal after 0, else decimal. After "
+				"0b, 1^5 is 5 copies of the digit and (10)^5 "
+				"is 5 copies of the digits in the "
+				"parentheses.");
+			break;
 		case ERANGE:
 			text = CSTR_VIEW("The n argument must be a number of "
 			                 "at most 65536 bits.");
@@ -1996,11 +2300,24 @@ collatz_plugin_start (struct mcp_slot    *slot,
 			text = CSTR_VIEW("The number is over 65536 bits with "
 			                 "the bits of low below it.");
 			break;
+		case EDOM:
+			text = CSTR_VIEW("The word argument must be an array "
+			                 "of whole numbers from 1 to 4095: "
+			                 "the halvings of each step.");
+			break;
+		case EOVERFLOW:
+			text = CSTR_VIEW("The word is over 4095 halvings with "
+			                 "repeat, or over 2048 steps with "
+			                 "repeat and depth.");
+			break;
 		default:
 			break;
 		}
 		collatz_plugin_call_destroy(&c);
-		mcp_slot_tell(slot, text, TOOL_FAILED);
+		if (text.len)
+			mcp_slot_tell(slot, text, TOOL_FAILED);
+		else
+			mcp_slot_fail(slot, e);
 		return;
 	}
 	*own = c;

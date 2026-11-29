@@ -5,8 +5,16 @@
  *  number of up to 16 bits, and for numbers of several limbs with groups
  *  and gaps across the ends of limbs. The carry into each group is
  *  compared with the carry of the addition n + 2n. The multiplication and
- *  the shift are compared with the mpz functions of libgmp. Last, the
- *  sums of the sequence of 27. */
+ *  the shift are compared with the mpz functions of libgmp. Then the sums
+ *  of the sequence of 27.
+ *
+ *  Unit tests of the words of sequences in src/collatz_word.c: the numbers
+ *  of a word, its classes and the numbers that are exceptions are compared
+ *  with the same numbers computed with the mpz functions and with the
+ *  steps of the sequences themselves. The leaves of a tree are compared
+ *  with a recursion over the words, and their classes are a partition of
+ *  the class of the first word. */
+#include <errno.h>
 #include <gmp.h>
 #include <stdbit.h>
 #include <stdint.h>
@@ -14,6 +22,7 @@
 
 #include "check.h"
 #include "collatz.h"
+#include "collatz_word.h"
 
 enum {
 	LIMBS = 9,  /* limbs of the largest number of the tests */
@@ -331,11 +340,388 @@ check_sequence (void)
 	CHECK(5 + total[COLLATZ_TALLY_EXTRA] - halvings == 1);
 }
 
+/* Stores in @p t the number K steps after the odd number @p n: T^K(n).
+ * Stores the halvings of the steps in @p halvings, which is K entries.
+ */
+static void
+steps_of (mpz_ptr     t,
+          mpz_srcptr  n,
+          uint32_t    k,
+          uint32_t   *halvings)
+{
+	mpz_set(t, n);
+	for (uint32_t i = 0; i < k; ++i) {
+		mpz_mul_ui(t, t, 3);
+		mpz_add_ui(t, t, 1);
+		halvings[i] = (uint32_t)mpz_scan1(t, 0);
+		mpz_fdiv_q_2exp(t, t, halvings[i]);
+	}
+}
+
+/* Returns true if the @p limbs limbs at @p n are the number @p x. */
+static bool
+same (mp_srcptr  n,
+      mp_size_t  limbs,
+      mpz_srcptr x)
+{
+	return limbs == (mp_size_t)mpz_size(x)
+	       && !mpn_cmp(n, mpz_limbs_read(x), limbs);
+}
+
+/* Checks collatz_word_descent() of @p w for the number @p n of the class
+ * or of the tail of @p w, against the steps from @p n and against b and
+ * @p d of the word.
+ */
+static void
+check_descent (struct collatz_word const *w,
+               mpz_srcptr                 n,
+               mpz_srcptr                 b,
+               mpz_srcptr                 d)
+{
+	uint32_t halvings[COLLATZ_WORD_STEPS];
+	mpz_t t;
+	mpz_t nd;
+
+	mpz_init(t);
+	mpz_init(nd);
+	steps_of(t, n, w->steps, halvings);
+	mpz_mul(nd, n, d);
+
+	unsigned const want =
+		(mpz_cmp(t, n) >= 0 ? COLLATZ_WORD_KEPT : 0)
+		| (mpz_cmp(t, n) ? 0 : COLLATZ_WORD_CYCLE)
+		| (mpz_cmp(nd, b) > 0 ? COLLATZ_WORD_ABOVE : 0);
+
+	CHECK(collatz_word_descent(w, mpz_limbs_read(n),
+	                           (mp_size_t)mpz_size(n)) == want);
+
+	/* A number over b / d of the class comes down, and with the
+	 * halvings of the word itself a smaller one does not. */
+	CHECK((want & COLLATZ_WORD_ABOVE) ? !(want & COLLATZ_WORD_KEPT) : true);
+	mpz_clear(nd);
+	mpz_clear(t);
+}
+
+/* Checks the word of the @p steps halvings at @p halvings: its numbers,
+ * the class of the word and the class of its tail, and for a word with
+ * d > 0 the first @p more + 1 numbers of each class as exceptions.
+ */
+static void
+check_word (uint32_t const *halvings,
+            uint32_t        steps,
+            unsigned        more)
+{
+	struct collatz_word w = collatz_word();
+	uint32_t got[COLLATZ_WORD_STEPS];
+	mp_limb_t limbs[COLLATZ_WORD_LIMBS];
+	uint32_t total = 0;
+	mpz_t b;
+	mpz_t p;
+	mpz_t d;
+	mpz_t r;
+	mpz_t mod;
+	mpz_t t;
+
+	mpz_init(b);
+	mpz_init_set_ui(p, 1);
+	mpz_init(d);
+	mpz_init(r);
+	mpz_init(mod);
+	mpz_init(t);
+	CHECK(same(w.p, w.p_limbs, p) && !w.b_limbs && !collatz_word_sign(&w));
+	for (uint32_t i = 0; i < steps; ++i) {
+		CHECK(!collatz_word_push(&w, halvings[i]));
+		mpz_set_ui(t, 0);
+		mpz_setbit(t, total);
+		mpz_addmul_ui(t, b, 3);
+		mpz_set(b, t);
+		mpz_mul_ui(p, p, 3);
+		total += halvings[i];
+	}
+	CHECK(w.steps == steps && w.halvings == total);
+	CHECK(same(w.b, w.b_limbs, b) && same(w.p, w.p_limbs, p));
+
+	/* d = 2^A - 3^K. */
+	mpz_setbit(d, total);
+	mpz_sub(d, d, p);
+	CHECK(collatz_word_sign(&w) == mpz_sgn(d));
+	mpz_abs(t, d);
+	CHECK(same(limbs, collatz_word_gap(&w, limbs), t));
+
+	/* The class of the word, and then of its tail: r = (top - b) / 3^K
+	 * modulo 2^bits, where top is 2^A for the word and 0 for the tail. */
+	for (unsigned tail = 0; tail < 2 && tail <= steps; ++tail) {
+		uint32_t const bits = total + 1 - tail;
+
+		mpz_set_ui(mod, 0);
+		mpz_setbit(mod, bits);
+		CHECK(mpz_invert(t, p, mod));
+		mpz_set_ui(r, 0);
+		if (!tail)
+			mpz_setbit(r, total);
+		mpz_sub(r, r, b);
+		mpz_mul(r, r, t);
+		mpz_mod(r, r, mod);
+		CHECK(same(limbs, collatz_word_class(&w, tail, limbs), r));
+
+		/* The sequence of each number of the class starts with the
+		 * word: with halvings of the last step that are not less,
+		 * for the tail. 2^A T^K(n) = 3^K n + b for the word. */
+		for (unsigned j = 0; j <= more; ++j) {
+			steps_of(t, r, steps, got);
+			CHECK(!steps || !memcmp(got, halvings,
+			                        (steps - 1) * sizeof *got));
+			CHECK(!steps
+			      || (tail ? got[steps - 1] >= halvings[steps - 1]
+			               : got[steps - 1] == halvings[steps - 1]));
+			if (!tail) {
+				mpz_mul_2exp(t, t, total);
+				mpz_submul(t, p, r);
+				CHECK(!mpz_cmp(t, b));
+			}
+			if (mpz_sgn(d) > 0)
+				check_descent(&w, r, b, d);
+			mpz_add(r, r, mod);
+		}
+	}
+	mpz_clear(t);
+	mpz_clear(mod);
+	mpz_clear(r);
+	mpz_clear(d);
+	mpz_clear(p);
+	mpz_clear(b);
+}
+
+/* Every word of up to 6 steps with up to 4 halvings a step, random words,
+ * and the longest words.
+ */
+static void
+check_words (void)
+{
+	uint32_t halvings[COLLATZ_WORD_STEPS];
+	struct collatz_word w = collatz_word();
+
+	check_word(halvings, 0, 3);
+	for (uint32_t steps = 1; steps <= 6; ++steps)
+		for (uint32_t code = 0; code < 1U << 2 * steps; ++code) {
+			for (uint32_t i = 0; i < steps; ++i)
+				halvings[i] = 1 + (code >> 2 * i & 3U);
+			check_word(halvings, steps, 3);
+		}
+	for (unsigned round = 0; round < 2000; ++round) {
+		uint32_t const steps = 1 + (uint32_t)(random64() % 60);
+
+		for (uint32_t i = 0; i < steps; ++i)
+			halvings[i] = 1 + (uint32_t)(random64() % 4)
+			              * (uint32_t)(random64() % 3);
+		check_word(halvings, steps, 1);
+	}
+
+	/* The words of the most steps and of the most halvings. The second
+	 * is the word with d > 0 whose b is the longest. */
+	for (uint32_t i = 0; i < COLLATZ_WORD_STEPS; ++i)
+		halvings[i] = 1;
+	check_word(halvings, COLLATZ_WORD_STEPS, 0);
+	halvings[COLLATZ_WORD_STEPS - 1] =
+		COLLATZ_WORD_BITS - COLLATZ_WORD_STEPS;
+	check_word(halvings, COLLATZ_WORD_STEPS, 0);
+	halvings[0] = COLLATZ_WORD_BITS - 1;
+	check_word(halvings, 1, 0);
+	halvings[0] = 1;
+
+	/* Numbers of the tail of the word of one step of 2 halvings whose
+	 * step is many more halvings: n = (5 2^h - 1) / 3 for an odd h, and
+	 * T(n) = 5. For this word b = 1 and d = 1. T(n) with the halvings
+	 * over 2 is as long as n, and for h = 65 and h = 129 it is one limb
+	 * more than T(n). */
+	mpz_t n;
+	mpz_t one;
+
+	mpz_init(n);
+	mpz_init_set_ui(one, 1);
+	w = collatz_word();
+	CHECK(!collatz_word_push(&w, 2));
+	for (unsigned h = 3; h < 200; h += 2) {
+		mpz_set_ui(n, 5);
+		mpz_mul_2exp(n, n, h);
+		mpz_sub_ui(n, n, 1);
+		mpz_divexact_ui(n, n, 3);
+		check_descent(&w, n, one, one);
+		CHECK(collatz_word_descent(&w, mpz_limbs_read(n),
+		                           (mp_size_t)mpz_size(n))
+		      == COLLATZ_WORD_ABOVE);
+	}
+	mpz_clear(one);
+	mpz_clear(n);
+	w = collatz_word();
+
+	/* A step of 0 halvings, a step over the most steps, and halvings
+	 * over the most halvings are refused, and the word is unchanged. */
+	CHECK(collatz_word_push(&w, 0) == ERANGE && !w.steps);
+	CHECK(!collatz_word_push(&w, COLLATZ_WORD_BITS - 2));
+	CHECK(collatz_word_push(&w, 2) == ERANGE);
+	CHECK(!collatz_word_push(&w, 1) && collatz_word_push(&w, 1) == ERANGE);
+	CHECK(w.steps == 2 && w.halvings == COLLATZ_WORD_BITS - 1);
+	w = collatz_word();
+	for (uint32_t i = 0; i < COLLATZ_WORD_STEPS; ++i)
+		CHECK(!collatz_word_push(&w, 1));
+	CHECK(collatz_word_push(&w, 1) == ERANGE
+	      && w.steps == COLLATZ_WORD_STEPS);
+}
+
+/* The leaves below the word of the @p steps halvings at @p word, with
+ * words of up to @p left steps more, by the definition of a tree: each is
+ * compared with the next leaf of @p t. Adds the share of the class of each
+ * leaf to @p share, as 2^(COLLATZ_WORD_BITS - bits) for a class modulo
+ * 2^bits, and 1 to @p *open for each open leaf.
+ */
+static void
+check_leaves (struct collatz_word_tree *t,
+              uint32_t                 *word,
+              uint32_t                  steps,
+              uint32_t                  left,
+              mpz_ptr                   share,
+              uint64_t                 *open)
+{
+	uint32_t halvings = 0;
+	mpz_t p;
+	mpz_t two;
+
+	mpz_init(p);
+	mpz_init(two);
+	for (uint32_t i = 0; i < steps; ++i)
+		halvings += word[i];
+	mpz_ui_pow_ui(p, 3, steps);
+	mpz_setbit(two, halvings);
+
+	bool const down = mpz_cmp(two, p) > 0;
+	bool tail = false;
+
+	if (!down && left) {
+		/* The words with one more step, the open ones first. */
+		mpz_mul_ui(p, p, 3);
+		for (word[steps] = 1; ; ++word[steps]) {
+			mpz_mul_2exp(two, two, 1);
+			if (mpz_cmp(two, p) > 0)
+				break;
+			check_leaves(t, word, steps + 1, left - 1, share, open);
+		}
+		halvings += word[steps++];
+		tail = true;
+	}
+
+	/* The leaf: the word itself, or the tail of the word. */
+	CHECK(collatz_word_tree_next(t));
+	CHECK(t->steps == steps && t->halvings == halvings);
+	CHECK(t->down == (down || tail) && t->tail == tail);
+	for (uint32_t i = 0; i < steps; ++i)
+		CHECK(t->word[i] == word[i]);
+
+	struct collatz_word const w = collatz_word_tree_word(t);
+
+	CHECK(w.steps == steps && w.halvings == halvings);
+	CHECK((collatz_word_sign(&w) > 0) == (down || tail));
+	mpz_set_ui(two, 0);
+	mpz_setbit(two, COLLATZ_WORD_BITS - (tail ? halvings : halvings + 1));
+	mpz_add(share, share, two);
+	if (!down && !tail)
+		++*open;
+	mpz_clear(two);
+	mpz_clear(p);
+}
+
+/* Checks the tree of the word of the @p steps halvings at @p halvings,
+ * each @p repeat times, with @p depth steps more. Returns the number of
+ * its open leaves.
+ */
+static uint64_t
+check_tree (uint32_t const *halvings,
+            uint32_t        steps,
+            uint32_t        repeat,
+            uint32_t        depth)
+{
+	static struct collatz_word_tree t;
+	uint32_t word[COLLATZ_WORD_STEPS];
+	uint32_t total = 0;
+	uint64_t open = 0;
+	mpz_t share;
+	mpz_t whole;
+
+	mpz_init(share);
+	mpz_init(whole);
+	CHECK(!collatz_word_tree_init(&t, halvings, steps, repeat, depth));
+	for (uint32_t i = 0; i < steps * repeat; ++i) {
+		word[i] = halvings[i % steps];
+		total += word[i];
+	}
+	check_leaves(&t, word, steps * repeat, depth, share, &open);
+	CHECK(!collatz_word_tree_next(&t) && !collatz_word_tree_next(&t));
+
+	/* The classes of the leaves are a partition of the class of the
+	 * first word, which is a class modulo 2^(A+1). */
+	mpz_setbit(whole, COLLATZ_WORD_BITS - (total + 1));
+	CHECK(!mpz_cmp(share, whole));
+	mpz_clear(whole);
+	mpz_clear(share);
+	return open;
+}
+
+/* Trees of the empty word, whose open leaves are 1, 2, 3, 7, 12, 30, 85,
+ * 173 and 476 for 1 to 9 steps, and trees of other words.
+ */
+static void
+check_trees (void)
+{
+	static uint64_t const open[] = { 1, 1, 2, 3, 7, 12, 30, 85, 173, 476 };
+	static uint32_t const up[] = { 1, 1, 2 };
+	static uint32_t const down[] = { 1, 3 };
+	static struct collatz_word_tree t;
+	uint32_t halvings[COLLATZ_WORD_STEPS];
+
+	for (uint32_t depth = 0; depth < 10; ++depth)
+		CHECK(check_tree(nullptr, 0, 1, depth) == open[depth]);
+	for (uint32_t depth = 0; depth < 6; ++depth) {
+		(void)check_tree(up, 3, 1, depth);
+		(void)check_tree(up, 3, 4, depth);
+
+		/* A word with d > 0 is the one leaf of its tree. */
+		CHECK(!check_tree(down, 2, 1, depth));
+	}
+
+	/* A long first word, and the deepest tree: its first leaves are the
+	 * open words of COLLATZ_WORD_STEPS steps of 1 halving, and of 2
+	 * halvings in the last step. */
+	for (uint32_t i = 0; i < 1200; ++i)
+		halvings[i] = 1 + i % 2;
+	(void)check_tree(halvings, 1200, 1, 3);
+	CHECK(!collatz_word_tree_init(&t, nullptr, 0, 1, COLLATZ_WORD_STEPS));
+	CHECK(collatz_word_tree_next(&t) && !t.down
+	      && t.steps == COLLATZ_WORD_STEPS
+	      && t.halvings == COLLATZ_WORD_STEPS);
+	CHECK(collatz_word_tree_next(&t) && !t.down
+	      && t.steps == COLLATZ_WORD_STEPS
+	      && t.halvings == COLLATZ_WORD_STEPS + 1
+	      && t.word[COLLATZ_WORD_STEPS - 1] == 2);
+
+	/* Words that are too long with the depth, and a step of 0
+	 * halvings. */
+	CHECK(collatz_word_tree_init(&t, up, 3, 1, COLLATZ_WORD_STEPS - 2)
+	      == ERANGE);
+	CHECK(collatz_word_tree_init(&t, up, 3, 683, 0) == ERANGE);
+	CHECK(!collatz_word_tree_init(&t, up, 3, 682, 2));
+	halvings[5] = 0;
+	CHECK(collatz_word_tree_init(&t, halvings, 6, 1, 0) == ERANGE);
+	halvings[5] = COLLATZ_WORD_BITS;
+	CHECK(collatz_word_tree_init(&t, halvings, 6, 1, 0) == ERANGE);
+}
+
 int
 main (void)
 {
 	check_small();
 	check_wide();
 	check_sequence();
+	check_words();
+	check_trees();
 	return check_report("collatz");
 }

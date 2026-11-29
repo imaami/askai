@@ -9,6 +9,7 @@ import grp
 import hashlib
 import hmac
 import http.client
+import itertools
 import json
 import os
 import pwd
@@ -21048,6 +21049,70 @@ def collatz_binary(text):
     return digits
 
 
+def collatz_halvings(n, steps):
+    """The halvings of the first @p steps steps of the sequence of the odd
+    number @p n, and the number after them."""
+    halvings = []
+    for _ in range(steps):
+        n = 3 * n + 1
+        halvings.append((n & -n).bit_length() - 1)
+        n >>= halvings[-1]
+    return halvings, n
+
+
+def collatz_leaf(word, tail=False):
+    """The line of cylinders for the word @p word, a list of the halvings
+    of its steps, or with @p tail for the tail of the word (src/collatz_word.h).
+    With K the steps and A the halvings of the word, b is 0 for the empty
+    word and 3b + 2^A for a word of one more step, and d = 2^A - 3^K. The
+    class is modulo 2^bits: 3^K r = 2^A - b with bits = A + 1 for the word,
+    and 3^K r = -b with bits = A for the tail. The exceptions of a word with
+    d > 0 are the numbers n of the class with T^K(n) >= n. They are at most
+    b / d, where b / d < n is the same as T^K(n) 2^(halvings - A) < n."""
+    steps, total, b = len(word), sum(word), 0
+    for k, halvings in enumerate(word):
+        b = 3 * b + (1 << sum(word[:k]))
+    d = (1 << total) - 3 ** steps
+    bits = total if tail else total + 1
+    n = ((0 if tail else 1 << total) - b) * pow(3, -steps, 1 << bits) % (1 << bits)
+    r, exceptions = n, []
+    while d > 0:
+        halvings, after = collatz_halvings(n, steps)
+        if after >= n:
+            exceptions.append(f"{n:#x}" + "=" * (after == n))
+        if after << sum(halvings) - total < n:
+            break
+        n += 1 << bits
+    return "\t".join(["down" if d > 0 else "open", str(steps), str(bits),
+                      (",".join(map(str, word)) + "+" * tail) or "-", f"0b{r:0{bits}b}",
+                      f"{b:#x}", f"{'-' * (d < 0)}{abs(d):#x}", ",".join(exceptions) or "-"])
+
+
+def collatz_tree(word, depth):
+    """The leaves of the tree of the word @p word with words of up to
+    @p depth steps more, as (word, tail): a word with d > 0 or of the most
+    steps is a leaf, and the leaves below any other word are those of the
+    words with one more step that are open, and the tail of the word with
+    the least halvings of that step with which d > 0."""
+    steps, total = len(word), sum(word)
+    if (1 << total) > 3 ** steps or not depth:
+        yield list(word), False
+        return
+    halvings = 1
+    while (1 << total + halvings) < 3 ** (steps + 1):
+        yield from collatz_tree(list(word) + [halvings], depth - 1)
+        halvings += 1
+    yield list(word) + [halvings], True
+
+
+def collatz_cylinders(word=(), repeat=1, depth=0, first=0, count=None):
+    """The output of cylinders: the lines of count leaves from the leaf
+    first on, or of every leaf from there."""
+    leaves = itertools.islice(collatz_tree(list(word) * repeat, depth), first,
+                              None if count is None else first + count)
+    return "".join(collatz_leaf(w, tail) + "\n" for w, tail in leaves)
+
+
 def collatz_random(bits, seed=0, runs=False):
     """The pseudorandom number of the tool collatz (collatz_plugin_random(),
     src/collatz_plugin.c): 64 bits of SplitMix64 for each 64 bits of the
@@ -21119,7 +21184,7 @@ def check_collatz(binary, up, collatz):
             schema = tools[1]["inputSchema"]
             assert schema["properties"]["action"]["enum"] == \
                 ["sums", "table", "groups", "rows", "images", "number", "profile",
-                 "chains"] and \
+                 "chains", "cylinders"] and \
                 schema["required"] == ["action"] and \
                 schema["additionalProperties"] is False and \
                 schema["properties"]["columns"]["items"]["enum"] == list(COLLATZ_COLUMNS) and \
@@ -21143,13 +21208,15 @@ def check_collatz(binary, up, collatz):
                 "images": ways("steps", "abs"),
                 "number": ways(),
                 "profile": ways("steps"),
-                "chains": ways("steps")}, takes
+                "chains": ways("steps"),
+                "cylinders": [["word", "repeat", "depth", "first", "count", "offset"]]}, takes
             for action, sets in takes.items():
+                number = {"n": 27} if "n" in sets[0] else {}
                 for other in set(schema["properties"]) - {"action"} - {a for s in sets for a in s}:
-                    assert refused(ai, action=action, n=27, **{other: 1}) == \
+                    assert refused(ai, action=action, **number, **{other: 1}) == \
                         f"{action} takes no argument {other}.", (action, other)
                 for other in ("seed", "runs"):
-                    assert refused(ai, action=action, n=27, **{other: 1}) == \
+                    assert refused(ai, action=action, **number, **{other: 1}) == \
                         f"{action} takes no argument {other}.", (action, other)
 
             # The output of an action is its result alone. These texts are
@@ -21274,6 +21341,60 @@ def check_collatz(binary, up, collatz):
                     f"{collatz_random(bits, seed) << len(digits) | int(digits, 2):#x}\n", low
             assert ok(ai, action="table", bits=300, seed=4, low="0b0001101", steps=9) == \
                 collatz_table(collatz_random(300, 4) << 7 | 0b0001101, steps=9)
+
+            # cylinders: the leaves of the tree of the empty word with words of
+            # up to 3 steps. The sequence of 0b10111 = 23 starts with 1, 1 and
+            # 3 or more halvings, and so does the sequence of every number
+            # with those five low bits: 3 steps later the number is less.
+            assert ok(ai, action="cylinders", depth=3) == (
+                "open\t3\t4\t1,1,1\t0b1111\t0x13\t-0x13\t-\n"
+                "open\t3\t5\t1,1,2\t0b00111\t0x13\t-0xb\t-\n"
+                "down\t3\t5\t1,1,3+\t0b10111\t0x13\t0x5\t-\n"
+                "open\t3\t5\t1,2,1\t0b11011\t0x17\t-0xb\t-\n"
+                "down\t3\t5\t1,2,2+\t0b01011\t0x17\t0x5\t-\n"
+                "down\t2\t4\t1,3+\t0b0011\t0x5\t0x7\t-\n"
+                "down\t1\t2\t2+\t0b01\t0x1\t0x1\t0x1=\n")
+            # The number 1 is the exception of the words of steps of 2
+            # halvings: its sequence is the cycle 1, 1, 1.
+            assert ok(ai, action="cylinders", word=[2], repeat=3) == \
+                "down\t3\t7\t2,2,2\t0b0000001\t0x25\t0x25\t0x1=\n"
+            # The empty word is the one leaf of its tree without depth: the
+            # class of the odd numbers.
+            assert ok(ai, action="cylinders") == "open\t0\t1\t-\t0b1\t0x0\t0x0\t-\n"
+            for word, repeat, depth in (((), 1, 1), ((), 1, 6), ((1,), 1, 5), ((1, 1, 2), 1, 4),
+                                        ((1, 1, 2), 3, 3), ((2,), 4, 2), ((1, 3), 1, 5),
+                                        ((5, 1, 1, 1), 1, 0), ((1, 2, 1, 1, 3, 1, 2), 9, 2),
+                                        ((1, 100, 1), 1, 1), ((70, 1, 1, 60), 2, 1)):
+                assert ok(ai, action="cylinders", word=list(word), repeat=repeat,
+                          depth=depth) == collatz_cylinders(word, repeat, depth), (word, depth)
+            # The leaves of the output from first on, count at most.
+            whole = collatz_cylinders((), 1, 9)
+            assert whole.count("open\t") == 476 and len(whole.splitlines()) > 700
+            for first, count in ((0, 1), (1, 1), (5, 20), (700, None), (10 ** 6, 3)):
+                more = {} if count is None else {"count": count}
+                assert ok(ai, action="cylinders", depth=9, first=first, **more) == \
+                    collatz_cylinders((), 1, 9, first, count), (first, count)
+            assert ok(ai, action="cylinders", depth=9, offset=1000) == whole[1000:]
+            # The class of a word as a number: its sequence starts with the
+            # word, and so does the sequence of a number with those low bits
+            # below pseudorandom bits or below a repeated block.
+            word = [1, 1, 2, 1, 2]
+            line = ok(ai, action="cylinders", word=word, repeat=6).split("\t")
+            assert line[:3] == ["open", "30", str(6 * sum(word) + 1)], line
+            for number in ({"n": line[4]}, {"bits": 500, "seed": 2, "low": line[4]},
+                           {"n": "0b(110)^99", "low": line[4]}):
+                assert ok(ai, action="table", columns=["halvings"], steps=30, **number) == \
+                    "".join(f"{halvings}\n" for halvings in word * 6), number
+            # A tail: the last step of each number of the class is the
+            # halvings of the word or more.
+            line = ok(ai, action="cylinders", word=word, depth=1, first=2).split("\t")
+            assert line[:4] == ["down", "6", "10", "1,1,2,1,2,3+"], line
+            for high in range(1, 40):
+                halvings = ok(ai, action="table", columns=["halvings"], steps=6, n=high,
+                              low=line[4]).split()
+                assert halvings[:5] == list(map(str, word)) and int(halvings[5]) >= 3, high
+                assert int(ok(ai, action="profile", steps=6, n=high, low=line[4])
+                           .split("descent")[1]) <= 6, high
 
             # Each action against the model, for numbers of one limb and of
             # several, with groups and gaps across the ends of the limbs, with
@@ -21465,6 +21586,29 @@ def check_collatz(binary, up, collatz):
             assert ok(ai, action="number", n=str(ones)) == f"{ones:#x}\n"
             assert ok(ai, action="number", n="0" + oct(ones)[2:]) == f"{ones:#x}\n"
             too_long = "The n argument must be a number of at most 65536 bits."
+            no_word = ("The word argument must be an array of whole numbers from 1 to 4095: "
+                       "the halvings of each step.")
+            word_long = ("The word is over 4095 halvings with repeat, or over 2048 steps with "
+                         "repeat and depth.")
+            tree_numbers = ("repeat must be a whole number from 1 to 2048, and depth a whole "
+                            "number from 0 to 2048.")
+            leaf_limits = ("first must be a whole number from 0, and count a whole number "
+                           "from 1, each at most 18446744073709551614.")
+            # The longest words: 2048 steps, and 4095 halvings. A request
+            # contains at most 1024 JSON values (max-values), so a word of
+            # more steps is written with repeat.
+            assert ok(ai, action="cylinders", word=[1], repeat=2048) == \
+                collatz_cylinders([1], 2048)
+            for first in (0, 1198):
+                assert ok(ai, action="cylinders", word=[1], repeat=2047, depth=1, first=first,
+                          count=3) == collatz_cylinders([1], 2047, 1, first, 3), first
+            assert ok(ai, action="cylinders", word=[1], repeat=2047, depth=1,
+                      first=1198).count("\n") == 2
+            assert ok(ai, action="cylinders", word=[1] * 1000 + [3095]) == \
+                collatz_cylinders([1] * 1000 + [3095])
+            assert ok(ai, action="cylinders", word=[4095]) == collatz_cylinders([4095])
+            assert ok(ai, action="cylinders", word=[1, 2, 3], repeat=682) == \
+                collatz_cylinders([1, 2, 3], 682)
             no_low = ("The low argument must be a string of binary digits after 0b, in the "
                       "notation of n.")
             low_long = "The number is over 65536 bits with the bits of low below it."
@@ -21580,14 +21724,44 @@ def check_collatz(binary, up, collatz):
                     ({"action": "table", "n": 27, "columns": {"bits": 1}}, no_columns),
                     ({"action": "sums", "n": 27, "bits": 64},
                      "sums takes one number: n, or bits."),
+                    ({"action": "cylinders", "word": "1,2"}, no_word),
+                    ({"action": "cylinders", "word": {"1": 2}}, no_word),
+                    ({"action": "cylinders", "word": [1, 0]}, no_word),
+                    ({"action": "cylinders", "word": [1, -2]}, no_word),
+                    ({"action": "cylinders", "word": [1, "2"]}, no_word),
+                    ({"action": "cylinders", "word": [1, 1.5]}, no_word),
+                    ({"action": "cylinders", "word": [4096]}, no_word),
+                    ({"action": "cylinders", "word": [1, (1 << 64) - 1]}, no_word),
+                    ({"action": "cylinders", "word": [4095, 1]}, word_long),
+                    ({"action": "cylinders", "word": [2000, 2000, 96]}, word_long),
+                    ({"action": "cylinders", "word": [1] * 1000, "repeat": 3}, word_long),
+                    ({"action": "cylinders", "word": [1], "repeat": 2048, "depth": 1},
+                     word_long),
+                    ({"action": "cylinders", "word": [2, 1], "repeat": 1365}, word_long),
+                    ({"action": "cylinders", "word": [1], "repeat": 0}, tree_numbers),
+                    ({"action": "cylinders", "word": [1], "repeat": 2049}, tree_numbers),
+                    ({"action": "cylinders", "word": [1], "repeat": "2"}, tree_numbers),
+                    ({"action": "cylinders", "depth": -1}, tree_numbers),
+                    ({"action": "cylinders", "depth": 2049}, tree_numbers),
+                    ({"action": "cylinders", "depth": 1.5}, tree_numbers),
+                    ({"action": "cylinders", "depth": 2, "count": 0}, leaf_limits),
+                    ({"action": "cylinders", "depth": 2, "first": -1}, leaf_limits),
+                    ({"action": "cylinders", "depth": 2, "first": (1 << 64) - 1}, leaf_limits),
+                    ({"action": "cylinders", "depth": 2, "steps": 3},
+                     "cylinders takes no argument steps."),
+                    ({"action": "cylinders", "n": 27}, "cylinders takes no argument n."),
+                    ({"action": "cylinders", "bits": 64},
+                     "cylinders takes no argument bits."),
+                    ({"action": "cylinders", "triple": True},
+                     "cylinders takes no argument triple."),
                     ({"action": "sums"}, "sums needs the argument n."),
                     ({"action": "number", "seed": 4}, "number needs the argument n."),
                     ({"action": "sum", "n": 27},
                      "The action argument must be one of: sums, table, groups, rows, "
-                     "images, number, profile, chains."),
+                     "images, number, profile, chains, cylinders."),
                     ({"n": 27},
                      "The action argument must be one of: sums, table, groups, rows, "
-                     "images, number, profile, chains."),
+                     "images, number, profile, chains, cylinders."),
                     ({"action": "sums", "n": 27, "x": 1},
                      "x is not an argument of the tool."),
                     ({"action": "sums", "n": 27, "offset": -1}, None)):
@@ -21596,7 +21770,9 @@ def check_collatz(binary, up, collatz):
     print("collatz: sums, table, groups, rows, images and number against outputs of "
           "collatz.c and against a model, for a part of the steps, with abs and without "
           "+ 1; the columns of table, profile for the parts of a sequence, chains; "
-          "numbers in each notation, pseudorandom numbers; calls of many slices, a "
+          "cylinders against a model of the words, and the sequences of the numbers of "
+          "a class; numbers in each notation, binary digits with repeats, low bits "
+          "below a number, pseudorandom numbers; calls of many slices, a "
           "closed connection; integers that json-c cut in the calls of an AI; refused "
           "numbers, limits and arguments: PASS")
 
