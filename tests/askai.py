@@ -20113,7 +20113,8 @@ def check_debruijn(binary, up, debruijn):
     with tempfile.TemporaryDirectory() as d:
         path = f"{os.path.realpath(d)}/askai.json"
         with open(path, "w") as f:
-            json.dump(grouped({"url": up.url(), "plugins": [{"path": debruijn}]}), f)
+            json.dump(grouped({"url": up.url(), "plugins": [{"path": debruijn}],
+                               "upstream-tools": True}), f)
         os.chmod(path, 0o600)
         with Askai(binary, "-c", path) as ai:
             tools = ai.rpc("tools/list")[2]["result"]["tools"]
@@ -20207,8 +20208,8 @@ def check_debruijn(binary, up, debruijn):
             assert ok(ai, action="children", seq="0x09af", order=4, first=128) == ""
             # first can be any whole number, and a first past the last row
             # is no error.
-            for first in (32768, 4294967295, 4294967296, 18446744073709551615,
-                          "18446744073709551616", "0x1" + "0" * 40, str(1 << 255),
+            for first in (32768, 4294967295, 4294967296, 18446744073709551614,
+                          "18446744073709551615", "0x1" + "0" * 40, str(1 << 255),
                           str((1 << 256) - 1), str(1 << 256), "0x1" + "0" * 64,
                           "0b1" + "0" * 256, "9" * 400):
                 assert ok(ai, action="children", seq="0x04653adf", first=first) == "", first
@@ -20445,13 +20446,43 @@ def check_debruijn(binary, up, debruijn):
                     "0x" + seq
             assert ok(ai, action="unrank", order=8, rank=hex((1 << 120) - 1)) == \
                 f"0x{last8} {largest}\n"
-            assert ok(ai, action="unrank", order=8, rank=(1 << 64) - 1) == \
-                ok(ai, action="unrank", order=8, rank=str((1 << 64) - 1))
+            assert ok(ai, action="unrank", order=8, rank=(1 << 64) - 2) == \
+                ok(ai, action="unrank", order=8, rank=str((1 << 64) - 2))
             # askai parses the JSON of a request strictly: an integer over
-            # 2^64 - 1 is an error of the request, and never a cut number.
+            # 2^64 - 1 is an error of the request. It parses the arguments
+            # that an AI writes for a call without JSON_TOKENER_STRICT, and
+            # json-c stores an integer over 2^64 - 1 as 2^64 - 1 then. The
+            # tool refuses that value of an argument whose range contains
+            # it, so no call runs with a number that the caller did not
+            # write.
             status, _, body = ai.rpc("tools/call", {"name": "debruijn", "arguments": {
                 "action": "unrank", "order": 8, "rank": 1 << 64}})
             assert status == 400 and body["error"]["code"] == -32700, (status, body)
+            cut = ("The {} argument is a JSON integer over 18446744073709551614. Pass such "
+                   "a number as a string.")
+            assert refused(ai, action="unrank", order=8, rank=(1 << 64) - 1) == \
+                cut.format("rank")
+            assert refused(ai, action="ordered", order=8, first=(1 << 64) - 1) == \
+                cut.format("first")
+            wrote = [('{"action":"unrank","order":8,"rank":18446744073709551617}',
+                      cut.format("rank")),
+                     ('{"action":"unrank","order":8,"rank":"18446744073709551617"}',
+                      ok(ai, action="unrank", order=8, rank=str((1 << 64) + 1))),
+                     ('{"action":"ordered","order":7,"first":99999999999999999999,"limit":1}',
+                      cut.format("first")),
+                     ('{"action":"unrank","order":6,"rank":18446744073709551617}',
+                      "The rank argument must be a whole number from 0 to 67108863 for "
+                      "order 6.")]
+            before = up.reply
+            script = [lambda r: (200, turn_stream([(f"c{k}", "debruijn", args)
+                                                   for k, (args, _) in enumerate(wrote)]))]
+            up.reply = lambda r: script.pop(0)(r) if script else (200, turn_stream(text="A"))
+            assert ai.ask("Q")["content"][0]["text"] == "A"
+            up.reply = before
+            messages = up.requests[-1]["body"]["messages"]
+            last = max(k for k, m in enumerate(messages) if m["role"] == "assistant")
+            assert [m["content"] for m in unstamped(messages[last + 1:])] == \
+                [text for _, text in wrote], messages
             for seq, parent, mask, rank in wide:
                 order = 7 if len(seq) == 32 else 8
                 for m in (mask, str(mask), hex(mask), oct(mask).replace("o", ""), bin(mask)):

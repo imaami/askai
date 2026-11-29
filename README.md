@@ -2268,11 +2268,14 @@ mask, each mask is read in the base of its own prefix.
 
 `rank`, `mask`, `rot` and `first` are whole numbers: JSON integers, or
 strings in the same notation. A rank of order 8 is up to 120 bits wide, and
-a JSON integer is at most 2^64 - 1: `askai` refuses a request with a larger
-one. A client that reads JSON numbers as doubles changes an integer from
-2^53 on, so such a number is better passed as a string. `askai-cli` sends a
-number that is no JSON integer of 64 bits, such as `0x7fff` or a rank of 30
-digits, as a string.
+a JSON integer of an argument is at most 18446744073709551614. `askai`
+refuses a request with an integer over 18446744073709551615. In the
+arguments that an AI writes for a call, json-c stores such an integer as
+18446744073709551615, so the tool refuses that value of an argument whose
+range contains it. A client that reads JSON numbers as doubles changes an
+integer from 2^53 on, so such a number is better passed as a string.
+`askai-cli` sends a number that is no JSON integer of 64 bits, such as
+`0x7fff` or a rank of 30 digits, as a string.
 
 A negative `seq`, or a negative mask of `addr`, stands for the unsigned
 number with the same bits in the width of the sequence or mask: 2^n bits

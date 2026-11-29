@@ -972,9 +972,9 @@ debruijn_plugin_uint (struct json_object const *val,
  * from 0, or a string of a number as debruijn_plugin_number() reads it,
  * without a minus sign. A number of more than 256 bits is stored as
  * 2^256 - 1, which is over the largest value of every argument and past
- * the last row of every list. Otherwise returns EINVAL. askai parses the
- * JSON of a call strictly, so a JSON integer over 2^64 - 1 is an error of
- * the request and no integer here is cut.
+ * the last row of every list. Otherwise returns EINVAL. The caller refuses
+ * a JSON integer over JB_UINT_MAX that is in the range of the argument
+ * (debruijn_plugin_cut()).
  */
 static int
 debruijn_plugin_whole (struct json_object   *val,
@@ -991,10 +991,30 @@ debruijn_plugin_whole (struct json_object   *val,
 	return 0;
 }
 
+/* Returns false if the argument @p arg of the arguments @p of of a call is
+ * the number that the caller wrote. If the argument is a JSON integer over
+ * JB_UINT_MAX, json-c can have cut a larger number (src/jb.h): the function
+ * ends the call of @p slot as failed then, and returns true.
+ */
+static bool
+debruijn_plugin_cut (struct mcp_slot           *slot,
+                     struct json_object *const *of,
+                     enum debruijn_plugin_arg   arg)
+{
+	static_assert(JB_UINT_MAX == UINT64_C(18446744073709551614), "the text");
+	if (jb_uint(of[arg], 0) <= JB_UINT_MAX)
+		return false;
+	mcp_slot_tellf(slot, TOOL_FAILED, "The %s argument is a JSON integer over "
+	               "18446744073709551614. Pass such a number as a string.",
+	               debruijn_plugin_arg_names[arg].data);
+	return true;
+}
+
 /* Reads the argument @p arg of the arguments @p of of a call into @p *n and
  * returns 0, if the argument is a whole number from 0 to @p max, the
  * largest value for the order @p order. Otherwise it ends the call of
- * @p slot as failed with that range, and returns EINVAL.
+ * @p slot as failed with that range, or as debruijn_plugin_cut() does, and
+ * returns EINVAL.
  */
 static int
 debruijn_plugin_upto (struct mcp_slot            *slot,
@@ -1005,7 +1025,7 @@ debruijn_plugin_upto (struct mcp_slot            *slot,
                       struct debruijn_wide       *n)
 {
 	if (!debruijn_plugin_whole(of[arg], n) && !debruijn_plugin_over(n, max))
-		return 0;
+		return debruijn_plugin_cut(slot, of, arg) ? EINVAL : 0;
 	mcp_slot_tellf(slot, TOOL_FAILED, "The %s argument must be a whole number from 0 to %s for "
 	               "order %u.", debruijn_plugin_arg_names[arg].data,
 	               debruijn_plugin_decimal(max).text, order);
@@ -1085,7 +1105,7 @@ debruijn_plugin_definition (void const *service)
 		"sorted as unsigned numbers. Pass the sequence of an action as seq, as addr, or "
 		"as order and rank. rank, mask, rot and first are whole numbers: JSON integers, "
 		"or strings in the notation of seq, which a number from 2^53 on should be and "
-		"one from 2^64 on must be. The output is the result alone.\","
+		"one from 2^64 - 1 on must be. The output is the result alone.\","
 		"\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}");
 	/* The schema is a string literal of its own. The translation limits of
 	 * C require a compiler to accept a literal of 4095 bytes and no more,
@@ -1293,7 +1313,8 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 		               "whole number from 1 to %u.", cap);
 		return;
 	}
-	if (mcp_slot_offset(slot, args))
+	if (debruijn_plugin_cut(slot, of, DEBRUIJN_PLUGIN_ARG_FIRST)
+	    || mcp_slot_offset(slot, args))
 		return;
 	struct plugin_out out = plugin_out(slot);
 	switch ((enum debruijn_plugin_action)action) {
