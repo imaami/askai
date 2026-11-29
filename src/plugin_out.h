@@ -31,7 +31,7 @@ struct plugin_out {
 };
 
 /** Returns the empty output of the call in @p slot. */
-static const_inline struct plugin_out
+static force_inline struct plugin_out
 plugin_out (struct mcp_slot *slot)
 {
 	return (struct plugin_out){ .slot = slot };
