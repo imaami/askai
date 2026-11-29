@@ -11,14 +11,12 @@
 #ifndef ASKAI_SRC_PLUGIN_OUT_H_
 #define ASKAI_SRC_PLUGIN_OUT_H_
 
-#include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 
 #include "compat.h"
-#include "cstr_view.h"
-#include "mcp.h"
 #include "util.h"
+
+struct mcp_slot;
 
 /** The output of a call. A plugin can store an error of its own in e:
  *  nothing is copied to the call after an error.
@@ -37,41 +35,19 @@ plugin_out (struct mcp_slot *slot)
 	return (struct plugin_out){ .slot = slot };
 }
 
-/** Copies the text of @p out to the call, and empties the text. */
-static inline void
-plugin_out_flush (struct plugin_out *out)
-{
-	size_t taken;
-
-	if (!out->e && out->len)
-		out->e = mcp_slot_write(out->slot,
-		                        cstr_view_n(out->text, out->len), 0,
-		                        &taken);
-	out->len = 0;
-}
-
-/** Appends the @p len bytes at @p text to the output @p out. A text that
- *  is longer than the storage of @p out is copied to the call at once.
+/** @brief Copies the text of @p out to the call, and empties the text.
+ * @param out The output of a call.
  */
-static inline void
+extern void
+plugin_out_flush (struct plugin_out *out);
+
+/** @brief Appends the @p len bytes at @p text to the output @p out. A text
+ *         longer than the storage of @p out is copied to the call at once.
+ */
+extern void
 plugin_out_put (struct plugin_out *out,
                 char const        *text,
-                size_t             len)
-{
-	if (len > sizeof out->text - out->len)
-		plugin_out_flush(out);
-	if (len <= sizeof out->text) {
-		memcpy(out->text + out->len, text, len);
-		out->len += (uint32_t)len;
-		return;
-	}
-
-	size_t taken;
-
-	if (!out->e)
-		out->e = mcp_slot_write(out->slot, cstr_view_n(text, len), 0,
-		                        &taken);
-}
+                size_t             len);
 
 /** Appends a text of at most @p max bytes to the output @p out, as
  *  printf() formats it. @p max is less than the storage of @p out.
