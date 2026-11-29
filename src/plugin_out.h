@@ -3,10 +3,9 @@
  * The output of a call of a plugin's tool that the call appends in many
  * small pieces. The pieces are appended to a text of less than a page,
  * and mcp_slot_write() copies the text to the call when the text is full.
- * The functions are static inline and call only mcp_slot_write(), which
- * askai exports, so a plugin can use them. plugin_out_printf() also calls
- * util_text_printf_() of src/util.c, which a plugin that uses the macro
- * lists in its sources.
+ * The functions call only mcp_slot_write(), which askai exports, so a
+ * plugin can use them. plugin_out_printf() also calls util_text_printf_()
+ * of src/util.c, which a plugin that uses the macro lists in its sources.
  */
 #ifndef ASKAI_SRC_PLUGIN_OUT_H_
 #define ASKAI_SRC_PLUGIN_OUT_H_

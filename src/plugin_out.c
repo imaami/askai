@@ -12,8 +12,6 @@ plugin_out_flush (struct plugin_out *out)
 		out->e = mcp_slot_write(out->slot,
 		                        cstr_view_n(out->text, out->len), 0,
 		                        &taken);
-
-	// TODO: should this really happen if @ref mcp_slot_write() fails?
 	out->len = 0;
 }
 
