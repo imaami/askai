@@ -21005,7 +21005,8 @@ def check_collatz(binary, up, collatz):
     with tempfile.TemporaryDirectory() as d:
         path = f"{os.path.realpath(d)}/askai.json"
         with open(path, "w") as f:
-            json.dump(grouped({"url": up.url(), "plugins": [{"path": collatz}]}), f)
+            json.dump(grouped({"url": up.url(), "plugins": [{"path": collatz}],
+                               "upstream-tools": True}), f)
         os.chmod(path, 0o600)
         with Askai(binary, "-c", path, loops=1) as ai:
             tools = ai.rpc("tools/list")[2]["result"]["tools"]
@@ -21074,7 +21075,8 @@ def check_collatz(binary, up, collatz):
                 ok(ai, action="sums", n=27).replace("halvings  70", "halvings  140")
             assert ok(ai, action="sums", n=hex(27 << 70), first=1) == \
                 ok(ai, action="sums", n=27, first=1)
-            assert ok(ai, action="number", n=(1 << 64) - 1) == "0x" + "f" * 16 + "\n"
+            assert ok(ai, action="number", n=(1 << 64) - 2) == "0x7" + "f" * 15 + "\n"
+            assert ok(ai, action="number", n=str((1 << 64) - 1)) == "0x" + "f" * 16 + "\n"
             assert ok(ai, action="number", n=str(3 ** 300)) == f"{3 ** 300:#x}\n"
 
             # Each action against the model, for numbers of one limb and of
@@ -21123,7 +21125,7 @@ def check_collatz(binary, up, collatz):
             for bits, seed, runs in ((1, 0, False), (1, 7, True), (2, 5, False), (3, 1, True),
                                      (64, 1, False), (64, 1, True), (65, 0, True),
                                      (128, 0, False), (129, 11, False), (200, 2, True),
-                                     (1000, 3, False), (4097, 2 ** 64 - 1, True),
+                                     (1000, 3, False), (4097, 2 ** 64 - 2, True),
                                      (65536, 9, False), (65536, 9, True)):
                 more = ({"seed": seed} if seed else {}) | ({"runs": True} if runs else {})
                 n = int(ok(ai, action="number", bits=bits, **more), 16)
@@ -21213,11 +21215,35 @@ def check_collatz(binary, up, collatz):
             assert ok(ai, action="number", n=str(ones)) == f"{ones:#x}\n"
             assert ok(ai, action="number", n="0" + oct(ones)[2:]) == f"{ones:#x}\n"
             too_long = "The n argument must be a number of at most 65536 bits."
-            no_number = ("The n argument must be a whole number from 1: a JSON integer, or "
-                         "a string of digits without a sign, hexadecimal after 0x, binary "
-                         "after 0b, octal after 0, else decimal.")
-            limits = "first must be a whole number from 0, and steps a whole number from 1."
-            random = "bits must be a whole number from 1 to 65536, and seed a whole number from 0."
+            no_number = ("The n argument must be a whole number from 1: a JSON integer of "
+                         "at most 18446744073709551614, or a string of digits without a "
+                         "sign, hexadecimal after 0x, binary after 0b, octal after 0, else "
+                         "decimal.")
+            limits = ("first must be a whole number from 0, and steps a whole number from 1, "
+                      "each at most 18446744073709551614.")
+            random = ("bits must be a whole number from 1 to 65536, and seed a whole number "
+                      "from 0 to 18446744073709551614.")
+            # askai parses the arguments that an AI writes for a call without
+            # JSON_TOKENER_STRICT, and json-c stores an integer over 2^64 - 1
+            # as 2^64 - 1 then. The tool refuses that value of an argument,
+            # so no call runs with a number that the caller did not write.
+            wrote = [('{"action":"number","n":18446744073709551617}', no_number),
+                     ('{"action":"number","n":"18446744073709551617"}',
+                      "0x10000000000000001\n"),
+                     ('{"action":"number","n":18446744073709551614}', "0x7" + "f" * 15 + "\n"),
+                     ('{"action":"sums","n":27,"steps":99999999999999999999}', limits),
+                     ('{"action":"sums","n":27,"first":18446744073709551616}', limits),
+                     ('{"action":"number","bits":64,"seed":18446744073709551616}', random)]
+            before = up.reply
+            script = [lambda r: (200, turn_stream([(f"c{k}", "collatz", args)
+                                                   for k, (args, _) in enumerate(wrote)]))]
+            up.reply = lambda r: script.pop(0)(r) if script else (200, turn_stream(text="A"))
+            assert ai.ask("Q")["content"][0]["text"] == "A"
+            up.reply = before
+            messages = up.requests[-1]["body"]["messages"]
+            last = max(k for k, m in enumerate(messages) if m["role"] == "assistant")
+            assert [m["content"] for m in unstamped(messages[last + 1:])] == \
+                [text for _, text in wrote], messages
             for arguments, text in (
                     ({"action": "sums", "n": hex(ones + 1)}, too_long),
                     ({"action": "sums", "n": bin(ones + 1)}, too_long),
@@ -21242,6 +21268,10 @@ def check_collatz(binary, up, collatz):
                     ({"action": "sums", "n": True}, no_number),
                     ({"action": "sums", "n": None}, no_number),
                     ({"action": "sums", "n": [27]}, no_number),
+                    ({"action": "sums", "n": (1 << 64) - 1}, no_number),
+                    ({"action": "sums", "n": 27, "first": (1 << 64) - 1}, limits),
+                    ({"action": "sums", "n": 27, "steps": (1 << 64) - 1}, limits),
+                    ({"action": "sums", "bits": 64, "seed": (1 << 64) - 1}, random),
                     ({"action": "sums", "n": 27, "first": -1}, limits),
                     ({"action": "sums", "n": 27, "first": "1"}, limits),
                     ({"action": "sums", "n": 27, "steps": 0}, limits),

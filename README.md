@@ -2400,15 +2400,18 @@ from the groups alone: the length, the number of 1 bits, the number of
 groups and the lowest 1 bit. A call fails if a product differs.
 
 The number of a call is `n`, or a pseudorandom number. `n` is a JSON integer
-from 1, or a string of a number of up to 65536 bits in the notation that
-`strtoll()` reads with the base 0, without a sign: hexadecimal after `0x`,
-binary after `0b`, octal after `0`, and else decimal. The 0 bits at the low
-end of `n` are removed before step 0. With `bits` in place of `n`, the
-number is a pseudorandom odd number of `bits` bits, from 1 to 65536. The
-same `bits`, `seed` and `runs` are the same number in every call. `seed` is
-0 by default. With `runs:true`, the number is long runs of 1 bits and of 0
-bits in turn. `action:"number"` prints the number, so that another program
-can read it.
+from 1 to 18446744073709551614, or a string of a number of up to 65536 bits
+in the notation that `strtoll()` reads with the base 0, without a sign:
+hexadecimal after `0x`, binary after `0b`, octal after `0`, and else
+decimal. A larger number is passed as a string. In the arguments that an AI
+writes for a call, json-c stores every JSON integer over
+18446744073709551615 as 18446744073709551615, so the tool refuses that value
+of `n`, `first`, `steps` and `seed`. The 0 bits at the low end of `n` are
+removed before step 0. With `bits` in place of `n`, the number is a
+pseudorandom odd number of `bits` bits, from 1 to 65536. The same `bits`,
+`seed` and `runs` are the same number in every call. `seed` is 0 by default.
+With `runs:true`, the number is long runs of 1 bits and of 0 bits in turn.
+`action:"number"` prints the number, so that another program can read it.
 
 The output of an action is its result alone, as the output of a calculator:
 

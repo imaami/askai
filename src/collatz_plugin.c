@@ -37,10 +37,10 @@
  * steps before first are computed and not printed.
  *
  * The number of a call is the argument n, or a pseudorandom number of the
- * length bits (collatz_plugin_random()). n is a JSON integer, or a string
- * in the notation that strtoll() reads with the base 0, without a sign
- * (collatz_plugin_parse()). The 0 bits at the low end of n are removed
- * before step 0.
+ * length bits (collatz_plugin_random()). n is a JSON integer of at most
+ * JB_UINT_MAX, or a string in the notation that strtoll() reads with the
+ * base 0, without a sign (collatz_plugin_parse()). The 0 bits at the low
+ * end of n are removed before step 0.
  *
  * The number of a call is at most COLLATZ_PLUGIN_BITS bits long, and a
  * number of a sequence at most COLLATZ_PLUGIN_LONGEST bits. A call fails
@@ -106,6 +106,8 @@ enum {
 };
 static_assert(COLLATZ_PLUGIN_BITS == 65536 && COLLATZ_PLUGIN_LONGEST == 131072,
               "the digits of 2^65536 - 1, and the texts of the tool");
+static_assert(JB_UINT_MAX == UINT64_C(18446744073709551614),
+              "the texts of the tool");
 static_assert((COLLATZ_TALLIES + 2) * (UTIL_DECIMAL + 1) <= COLLATZ_PLUGIN_LINE,
               "a line of table");
 
@@ -547,8 +549,9 @@ collatz_plugin_call_put (struct collatz_plugin_call *c,
  * @p bits bits for @p seed if @p bits is not 0, and else the argument
  * @p n, a JSON integer or a string of a number. The 0 bits at the low end
  * of the number are removed, and they are halvings of an output that
- * starts at step 0. Returns 0, EINVAL if @p n is no number from 1, or
- * ERANGE if @p n is longer than COLLATZ_PLUGIN_BITS bits.
+ * starts at step 0. Returns 0, EINVAL if @p n is no number from 1 or a
+ * JSON integer over JB_UINT_MAX, or ERANGE if @p n is longer than
+ * COLLATZ_PLUGIN_BITS bits.
  */
 static int
 collatz_plugin_call_read (struct collatz_plugin_call *c,
@@ -565,7 +568,7 @@ collatz_plugin_call_read (struct collatz_plugin_call *c,
 	} else if (json_object_is_type(n, json_type_string)) {
 		c->at.limbs = collatz_plugin_parse(jb_view(n), c->n, &e);
 	} else {
-		if (jb_uint_checked(n, UINT64_MAX, &whole) || !whole)
+		if (jb_uint_checked(n, JB_UINT_MAX, &whole) || !whole)
 			e = EINVAL;
 		c->n[0] = whole;
 		c->at.limbs = 1;
@@ -1163,12 +1166,12 @@ collatz_plugin_definition (void const *service)
 		"an empty line. Then the number after the last step. number: "
 		"the number of step first, in hexadecimal.\"},"
 		"\"n\":{\"type\":[\"integer\",\"string\"],"
-		"\"description\":\"The number, from 1: a JSON integer, or a "
-		"string of a number of up to 65536 bits without a sign: "
-		"hexadecimal after 0x, binary after 0b, octal after 0, else "
-		"decimal. The 0 bits at the low end of n are removed before "
-		"step 0. sums adds the count of the removed bits to halvings "
-		"if first is 0.\"},"
+		"\"description\":\"The number, from 1: a JSON integer of at "
+		"most 18446744073709551614, or a string of a number of up to "
+		"65536 bits without a sign: hexadecimal after 0x, binary after "
+		"0b, octal after 0, else decimal. The 0 bits at the low end of "
+		"n are removed before step 0. sums adds the count of the "
+		"removed bits to halvings if first is 0.\"},"
 		"\"bits\":{\"type\":\"integer\",\"minimum\":1,"
 		"\"maximum\":65536,"
 		"\"description\":\"In place of n: the length in bits of a "
@@ -1302,14 +1305,15 @@ collatz_plugin_start (struct mcp_slot    *slot,
 	uint64_t steps = on & A(TRIPLE) ? 1 : UINT64_MAX;
 
 	if (seen & A(STEPS))
-		steps = jb_count(of[COLLATZ_PLUGIN_ARG_STEPS], UINT64_MAX);
+		steps = jb_count(of[COLLATZ_PLUGIN_ARG_STEPS], JB_UINT_MAX);
 	if (!steps
 	    || ((seen & A(FIRST))
-	        && jb_uint_checked(of[COLLATZ_PLUGIN_ARG_FIRST], UINT64_MAX,
+	        && jb_uint_checked(of[COLLATZ_PLUGIN_ARG_FIRST], JB_UINT_MAX,
 	                           &first))) {
 		mcp_slot_tell(slot, CSTR_VIEW(
 			"first must be a whole number from 0, and steps a "
-			"whole number from 1."), TOOL_FAILED);
+			"whole number from 1, each at most "
+			"18446744073709551614."), TOOL_FAILED);
 		return;
 	}
 
@@ -1323,10 +1327,11 @@ collatz_plugin_start (struct mcp_slot    *slot,
 	if (random
 	    && (!bits
 	        || ((seen & A(SEED))
-	            && jb_uint_checked(of[COLLATZ_PLUGIN_ARG_SEED], UINT64_MAX,
+	            && jb_uint_checked(of[COLLATZ_PLUGIN_ARG_SEED], JB_UINT_MAX,
 	                               &seed)))) {
 		mcp_slot_tellf(slot, TOOL_FAILED, "bits must be a whole number "
-		               "from 1 to %d, and seed a whole number from 0.",
+		               "from 1 to %d, and seed a whole number from 0 "
+		               "to 18446744073709551614.",
 		               COLLATZ_PLUGIN_BITS);
 		return;
 	}
@@ -1354,9 +1359,10 @@ collatz_plugin_start (struct mcp_slot    *slot,
 		else
 			mcp_slot_tell(slot, CSTR_VIEW(
 				"The n argument must be a whole number from 1: "
-				"a JSON integer, or a string of digits without "
-				"a sign, hexadecimal after 0x, binary after "
-				"0b, octal after 0, else decimal."),
+				"a JSON integer of at most "
+				"18446744073709551614, or a string of digits "
+				"without a sign, hexadecimal after 0x, binary "
+				"after 0b, octal after 0, else decimal."),
 			              TOOL_FAILED);
 		return;
 	}

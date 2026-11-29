@@ -325,6 +325,15 @@ jb_uint (struct json_object const *val,
 	                                               : otherwise;
 }
 
+/** The largest JSON integer that is the number of the text for certain.
+ *  Without JSON_TOKENER_STRICT, json-c stores every integer over 2^64 - 1
+ *  as 2^64 - 1, and askai parses the arguments that an AI writes for a tool
+ *  call without that flag. So the value 2^64 - 1 can be a larger number of
+ *  the text. A tool that reads an argument of any size passes this maximum
+ *  to jb_uint_checked() or jb_count().
+ */
+#define JB_UINT_MAX (UINT64_MAX - 1)
+
 /** Stores the JSON integer @p val in @p *n and returns 0 if it is from 0 to
  *  @p max. Otherwise returns EINVAL and leaves @p *n unchanged.
  */
