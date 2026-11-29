@@ -427,8 +427,11 @@ collatz_plugin_random (mp_limb_t *n,
 struct collatz_plugin_at {
 	uint64_t  t;      /* the step of the number: the multiplications
 	                     before the number */
-	uint64_t  shift;  /* in a call with abs, the halvings of those steps,
-	                     and else 0 */
+	/* In a call with abs, the halvings that move the bits of the number
+	 * to the left in the output: for groups the halvings of the steps
+	 * before the number, and for rows and images the halvings from the
+	 * first step of the output to the number. Else 0. */
+	uint64_t  shift;
 	mp_size_t limbs;  /* the limbs of the number */
 };
 
@@ -857,7 +860,6 @@ collatz_plugin_call_seek (struct collatz_plugin_call *c)
 		return collatz_plugin_call_advance(c, low);
 	}
 
-	c->from = c->at;
 	switch (c->action) {
 	case COLLATZ_PLUGIN_NUMBER:
 		collatz_plugin_call_hex(c);
@@ -865,6 +867,10 @@ collatz_plugin_call_seek (struct collatz_plugin_call *c)
 		break;
 	case COLLATZ_PLUGIN_ROWS:
 	case COLLATZ_PLUGIN_IMAGES:
+		/* The columns of the rows are counted from the first row:
+		 * the halvings of the steps before it move no bit of the
+		 * output. */
+		c->at.shift = 0;
 		mpn_copyi(c->copy, c->n, c->at.limbs);
 		c->phase = COLLATZ_PLUGIN_MEASURE;
 		break;
@@ -872,6 +878,7 @@ collatz_plugin_call_seek (struct collatz_plugin_call *c)
 		c->s = collatz_step(c->n, c->at.limbs, !(c->on & A(TRIPLE)));
 		c->phase = COLLATZ_PLUGIN_PRINT;
 	}
+	c->from = c->at;
 	return 0;
 }
 

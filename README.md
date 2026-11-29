@@ -2460,9 +2460,10 @@ rows.
 
 Without `abs`, the lowest bit of every number is in the last column. With
 `abs:true`, `rows` and `images` leave every bit in the same column after the
-halvings of a step, and `groups` adds the halvings of all earlier steps to
-each position. With `triple:true`, a step multiplies by 3 and adds nothing.
-Such a sequence never ends, and the default of `steps` is 1.
+halvings of a step, from the first row of the output on, and `groups` adds
+the halvings of all earlier steps to each position. With `triple:true`, a
+step multiplies by 3 and adds nothing. Such a sequence never ends, and the
+default of `steps` is 1.
 
 A call computes its sequence in slices of a quarter of a millisecond. The
 calls of other clients run between the slices. The sequence of a number of

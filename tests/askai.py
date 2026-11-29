@@ -21210,6 +21210,16 @@ def check_collatz(binary, up, collatz):
             assert re.fullmatch(r"The rows are \d{6} columns wide, and a row is at most "
                                 r"131070 columns\. Pass first and steps for a part of the "
                                 r"sequence\.", wide), wide
+            # With abs, the columns are counted from the first row of the
+            # output: the halvings of the steps before first, which are more
+            # than 131070 here, make no row wider.
+            for action in ("rows", "images"):
+                assert ok(ai, action=action, bits=40000, seed=3, first=200000, steps=1,
+                          abs=True) == "1\n", action
+            for action, images in (("rows", False), ("images", True)):
+                assert ok(ai, action=action, bits=12000, seed=3, first=20000, steps=3,
+                          abs=True) == \
+                    collatz_rows(n, images, first=20000, steps=3, absolute=True), action
             # The number of a call is at most 65536 bits long.
             assert ok(ai, action="number", n=bin(ones)) == f"{ones:#x}\n"
             assert ok(ai, action="number", n=str(ones)) == f"{ones:#x}\n"
