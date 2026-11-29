@@ -1,8 +1,10 @@
-/* collatz_plugin.c - a plugin with one tool, collatz, that prints the
- * groups of 1 bits in the numbers of a Collatz sequence and the events at
- * the gaps between the groups. src/collatz.h defines a group, the image of
- * a group, and the events free, touch and carry, and src/collatz.c reads
- * them from the limbs of a number.
+/** @file collatz_plugin.c
+ *
+ * A plugin with one tool, collatz, that prints the groups of 1 bits in
+ * the numbers of a Collatz sequence and the events at the gaps between
+ * the groups. src/collatz.h defines a group, the image of a group, and
+ * the events free, touch and carry, and src/collatz.c reads them from
+ * the limbs of a number.
  *
  * A step multiplies an odd number by 3, adds 1, and removes the 0 bits at
  * the low end of the product. The count of those bits is the halvings of
@@ -58,10 +60,7 @@
  */
 #include <ctype.h>
 #include <errno.h>
-#include <gmp.h>
 #include <inttypes.h>
-#include <stdbit.h>
-#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -72,6 +71,7 @@
 #include "compat.h"
 #include "jb.h"
 #include "plugin.h"
+#include "plugin_out.h"
 #include "util.h"
 #include "xlist.h"
 
@@ -181,63 +181,6 @@ static struct cstr_view const collatz_plugin_names[COLLATZ_TALLIES] = {
 	COLLATZ_TALLY_LIST(XL_VIEW)
 };
 
-/* The output of a call. The bytes of the output are appended to text, and
- * mcp_slot_write() copies text to the call when text is full and at the end
- * of each slice.
- */
-struct collatz_plugin_out {
-	struct mcp_slot *slot;     /* the slot of the call */
-	uint64_t         written;  /* the bytes appended so far */
-	int              e;        /* EFBIG from the append that made written
-	                              more than TOOL_OUTPUT_MAX, or the first
-	                              error of mcp_slot_write() */
-	uint32_t         len;      /* the bytes in text */
-	char             text[4096 - 24];
-};
-
-/* Copies the text of @p out to the call, and empties the text. */
-static void
-collatz_plugin_out_flush (struct collatz_plugin_out *out)
-{
-	size_t taken;
-
-	if (!out->e && out->len)
-		out->e = mcp_slot_write(out->slot,
-		                        cstr_view_n(out->text, out->len), 0,
-		                        &taken);
-	out->len = 0;
-}
-
-/* Appends the @p len bytes at @p text to the output @p out. A text that
- * is longer than the storage of @p out is copied to the call at once. The
- * append that makes the output longer than TOOL_OUTPUT_MAX stores EFBIG in
- * out->e, and no byte is appended from then on.
- */
-static void
-collatz_plugin_out_put (struct collatz_plugin_out *out,
-                        char const                *text,
-                        size_t                     len)
-{
-	if (out->e)
-		return;
-	out->written += len;
-	if (out->written > TOOL_OUTPUT_MAX) {
-		out->e = EFBIG;
-		return;
-	}
-	if (len > sizeof out->text - out->len)
-		collatz_plugin_out_flush(out);
-	if (len <= sizeof out->text) {
-		memcpy(out->text + out->len, text, len);
-		out->len += (uint32_t)len;
-		return;
-	}
-
-	size_t taken;
-
-	out->e = mcp_slot_write(out->slot, cstr_view_n(text, len), 0, &taken);
-}
-
 /* Writes @p n in decimal and a tab into the bytes before @p end. Returns
  * the place of the first digit.
  */
@@ -247,40 +190,6 @@ collatz_plugin_field (char     *end,
 {
 	*--end = '\t';
 	return end - util_decimal(end, n, 0).len;
-}
-
-/* Appends a line of sums to the output @p out: @p name in a column of 10
- * bytes, and @p n.
- */
-static void
-collatz_plugin_out_sum (struct collatz_plugin_out *out,
-                        struct cstr_view           name,
-                        uint64_t                   n)
-{
-	enum { COLUMN = 10 };
-	char line[COLUMN + UTIL_DECIMAL + 1];
-	char *const end = line + sizeof line - 1;
-	char *const at = end - util_decimal(end, n, 0).len - COLUMN;
-
-	*end = '\n';
-	memset(at, ' ', COLUMN);
-	memcpy(at, name.data, name.len);
-	collatz_plugin_out_put(out, at, (size_t)(end + 1 - at));
-}
-
-/* Returns the value of the digit @p c of a base up to 16, or 16 for a byte
- * that is no digit.
- */
-static unsigned
-collatz_plugin_digit (char c)
-{
-	if (c >= '0' && c <= '9')
-		return (unsigned)(c - '0');
-
-	char const letter = (char)(c | 0x20);
-
-	return letter >= 'a' && letter <= 'f' ? (unsigned)(letter - 'a') + 10U
-	                                      : 16U;
 }
 
 /* Reads the digits @p text of a number in the base 2, 8 or 16, without
@@ -297,7 +206,7 @@ collatz_plugin_parse_bits (struct cstr_view  text,
 	/* The bits of a digit, and of the first digit without the zeros
 	 * above its highest 1 bit. */
 	unsigned const each = stdc_trailing_zeros(base);
-	unsigned const top = collatz_plugin_digit(*text.data);
+	unsigned const top = util_hex_digit((unsigned char)*text.data);
 	mp_limb_t limb = 0;
 	mp_size_t limbs = 0;
 	unsigned fill = 0;
@@ -313,7 +222,8 @@ collatz_plugin_parse_bits (struct cstr_view  text,
 	/* From the last digit, which is the lowest bits. limb is the bits
 	 * of the next limb that are read, and fill is their number. */
 	for (size_t i = text.len; i--; ) {
-		mp_limb_t const digit = collatz_plugin_digit(text.data[i]);
+		mp_limb_t const digit =
+			util_hex_digit((unsigned char)text.data[i]);
 
 		if (digit >= base)
 			return 0;
@@ -365,7 +275,7 @@ collatz_plugin_parse_decimal (struct cstr_view  text,
 
 		for (size_t i = 0; i < count; ++i) {
 			unsigned const digit =
-				collatz_plugin_digit(text.data[i]);
+				util_hex_digit((unsigned char)text.data[i]);
 
 			if (digit > 9)
 				return 0;
@@ -545,6 +455,7 @@ struct collatz_plugin_call {
 	/* The halvings of the steps of the output, and the 0 bits at the low
 	 * end of the argument n if first is 0. */
 	uint64_t                    halvings;
+	uint64_t                    written;  /* the bytes of the output */
 	/* The sums of the counts of the numbers of the steps of the output. */
 	uint64_t                    total[COLLATZ_TALLIES];
 	struct collatz_step         s;        /* of n, in the phase print */
@@ -557,7 +468,7 @@ struct collatz_plugin_call {
 	uint32_t                    on;
 	enum collatz_plugin_action  action;
 	enum collatz_plugin_phase   phase;
-	struct collatz_plugin_out   out;
+	struct plugin_out           out;
 	/* The number of the sequence at the place at. */
 	mp_limb_t                   n[COLLATZ_PLUGIN_LIMBS];
 	/* The product of the last multiplication of n. */
@@ -594,7 +505,7 @@ collatz_plugin_call_create (struct mcp_slot            *slot,
 		.end    = end,
 		.on     = on,
 		.action = action,
-		.out    = { .slot = slot },
+		.out    = plugin_out(slot),
 	};
 	*e = 0;
 	return c;
@@ -612,6 +523,24 @@ collatz_plugin_call_destroy (struct collatz_plugin_call **p_call)
 	c->rows = nullptr;
 	free(c);
 	*p_call = nullptr;
+}
+
+/* Appends the @p len bytes at @p text to the output of @p c. The append
+ * that makes the output longer than TOOL_OUTPUT_MAX stores EFBIG in
+ * c->out.e, and no byte is appended from then on.
+ */
+static void
+collatz_plugin_call_put (struct collatz_plugin_call *c,
+                         char const                 *text,
+                         size_t                      len)
+{
+	if (c->out.e)
+		return;
+	c->written += len;
+	if (c->written > TOOL_OUTPUT_MAX)
+		c->out.e = EFBIG;
+	else
+		plugin_out_put(&c->out, text, len);
 }
 
 /* Stores the number of the call @p c in c->n: the pseudorandom number of
@@ -726,16 +655,16 @@ collatz_plugin_call_binary (struct collatz_plugin_call const *c,
 }
 
 /* Appends the first @p len bytes of @p row and a newline to the output
- * @p out. The row is longer than @p len bytes: the newline is stored in
+ * of @p c. The row is longer than @p len bytes: the newline is stored in
  * the row.
  */
 static void
-collatz_plugin_out_row (struct collatz_plugin_out *out,
-                        char                      *row,
-                        uint64_t                   len)
+collatz_plugin_call_row (struct collatz_plugin_call *c,
+                         char                       *row,
+                         uint64_t                    len)
 {
 	row[len] = '\n';
-	collatz_plugin_out_put(out, row, len + 1);
+	collatz_plugin_call_put(c, row, len + 1);
 }
 
 /* Appends the number of @p c in binary to the output of @p c. The highest
@@ -756,8 +685,7 @@ collatz_plugin_call_marked (struct collatz_plugin_call *c)
 
 	for (; g.gap; (void)collatz_group_next(&g, c->n, c->at.limbs))
 		*(low - (g.pos + g.len + g.gap - 1)) = mark[g.event];
-	collatz_plugin_out_row(&c->out, c->rows,
-	                       collatz_plugin_call_columns(c));
+	collatz_plugin_call_row(c, c->rows, collatz_plugin_call_columns(c));
 }
 
 /* Appends to the output of @p c the number of @p c, the images of its
@@ -801,11 +729,11 @@ collatz_plugin_call_images (struct collatz_plugin_call *c)
 
 		while (len && row[r][len - 1] == ' ')
 			--len;
-		collatz_plugin_out_row(&c->out, row[r], len);
+		collatz_plugin_call_row(c, row[r], len);
 	}
 	(void)collatz_plugin_call_binary(c, row[0], c->m, c->product);
-	collatz_plugin_out_row(&c->out, row[0], columns);
-	collatz_plugin_out_put(&c->out, "\n", 1);
+	collatz_plugin_call_row(c, row[0], columns);
+	collatz_plugin_call_put(c, "\n", 1);
 }
 
 /* Appends a line for each group of the number of @p c to the output of
@@ -835,7 +763,7 @@ collatz_plugin_call_groups (struct collatz_plugin_call *c)
 		at = collatz_plugin_field(at, g.len);
 		at = collatz_plugin_field(at, c->at.shift + g.pos);
 		at = collatz_plugin_field(at, c->at.t);
-		collatz_plugin_out_put(&c->out, at, (size_t)(end + 1 - at));
+		collatz_plugin_call_put(c, at, (size_t)(end + 1 - at));
 	} while (collatz_group_next(&g, c->n, c->at.limbs));
 }
 
@@ -843,8 +771,8 @@ collatz_plugin_call_groups (struct collatz_plugin_call *c)
  * the step, the counts of the number, and @p low, the halvings.
  */
 static void
-collatz_plugin_call_row (struct collatz_plugin_call *c,
-                         uint64_t                    low)
+collatz_plugin_call_table (struct collatz_plugin_call *c,
+                           uint64_t                    low)
 {
 	char line[COLLATZ_PLUGIN_LINE];
 	char *const end = line + sizeof line - 1;
@@ -854,7 +782,7 @@ collatz_plugin_call_row (struct collatz_plugin_call *c,
 	for (unsigned i = COLLATZ_TALLIES; i--; )
 		at = collatz_plugin_field(at, c->s.tally[i]);
 	at = collatz_plugin_field(at, c->at.t);
-	collatz_plugin_out_put(&c->out, at, (size_t)(end + 1 - at));
+	collatz_plugin_call_put(c, at, (size_t)(end + 1 - at));
 }
 
 /* Appends the number of @p c in hexadecimal to the output of @p c, as
@@ -867,17 +795,35 @@ collatz_plugin_call_hex (struct collatz_plugin_call *c)
 	 * printed. */
 	size_t skip = stdc_leading_zeros(c->n[c->at.limbs - 1]) / 4U;
 
-	collatz_plugin_out_put(&c->out, "0x", 2);
+	collatz_plugin_call_put(c, "0x", 2);
 	for (mp_size_t i = c->at.limbs; i--; skip = 0) {
 		char digits[GMP_NUMB_BITS / 4];
 		mp_limb_t limb = c->n[i];
 
 		for (size_t k = sizeof digits; k--; limb >>= 4U)
 			digits[k] = "0123456789abcdef"[limb & 15U];
-		collatz_plugin_out_put(&c->out, digits + skip,
-		                       sizeof digits - skip);
+		collatz_plugin_call_put(c, digits + skip, sizeof digits - skip);
 	}
-	collatz_plugin_out_put(&c->out, "\n", 1);
+	collatz_plugin_call_put(c, "\n", 1);
+}
+
+/* Appends a line of sums to the output of @p c: @p name in a column of 10
+ * bytes, and @p n.
+ */
+static void
+collatz_plugin_call_sum (struct collatz_plugin_call *c,
+                         struct cstr_view            name,
+                         uint64_t                    n)
+{
+	enum { COLUMN = 10 };
+	char line[COLUMN + UTIL_DECIMAL + 1];
+	char *const end = line + sizeof line - 1;
+	char *const at = end - util_decimal(end, n, 0).len - COLUMN;
+
+	*end = '\n';
+	memset(at, ' ', COLUMN);
+	memcpy(at, name.data, name.len);
+	collatz_plugin_call_put(c, at, (size_t)(end + 1 - at));
 }
 
 /* Appends the lines of sums of @p c to the output of @p c: the steps of
@@ -886,18 +832,17 @@ collatz_plugin_call_hex (struct collatz_plugin_call *c)
 static void
 collatz_plugin_call_sums (struct collatz_plugin_call *c)
 {
-	collatz_plugin_out_sum(&c->out, CSTR_VIEW("steps"),
-	                       c->at.t - c->from.t);
-	collatz_plugin_out_sum(&c->out, CSTR_VIEW("halvings"), c->halvings);
+	collatz_plugin_call_sum(c, CSTR_VIEW("steps"), c->at.t - c->from.t);
+	collatz_plugin_call_sum(c, CSTR_VIEW("halvings"), c->halvings);
 	for (unsigned i = 0; i < COLLATZ_TALLIES; ++i)
-		collatz_plugin_out_sum(&c->out, collatz_plugin_names[i],
-		                       c->total[i]);
+		collatz_plugin_call_sum(c, collatz_plugin_names[i],
+		                        c->total[i]);
 }
 
 /* The phase seek: multiplies the number of @p c once, or starts the output
  * at the number of the step first. If the sequence ends before that step,
  * the output starts at the number 1. The output of number is appended
- * here, and the other actions go on in the next phase. Returns 0, or
+ * here, and the other actions continue in the next phase. Returns 0, or
  * EOVERFLOW.
  */
 static int
@@ -991,8 +936,8 @@ collatz_plugin_call_print (struct collatz_plugin_call *c)
 		case COLLATZ_PLUGIN_IMAGES:
 			(void)collatz_plugin_call_binary(c, c->rows, c->n,
 			                                 c->at.limbs);
-			collatz_plugin_out_row(&c->out, c->rows,
-			                       collatz_plugin_call_columns(c));
+			collatz_plugin_call_row(c, c->rows,
+			                        collatz_plugin_call_columns(c));
 			break;
 		default:
 			break;
@@ -1005,7 +950,7 @@ collatz_plugin_call_print (struct collatz_plugin_call *c)
 
 	switch (c->action) {
 	case COLLATZ_PLUGIN_TABLE:
-		collatz_plugin_call_row(c, low);
+		collatz_plugin_call_table(c, low);
 		break;
 	case COLLATZ_PLUGIN_GROUPS:
 		collatz_plugin_call_groups(c);
@@ -1108,7 +1053,7 @@ collatz_plugin_call_slice (struct collatz_plugin_call *c,
 	         && loop_room(c->loop, LOOP_COPY) >= LOOP_STEP_COPY / 2);
 
 	(void)loop_work(c->loop, LOOP_TASKS, 1);
-	collatz_plugin_out_flush(&c->out);
+	plugin_out_flush(&c->out);
 	if (!e)
 		e = c->out.e;
 	if (e) {

@@ -87,6 +87,7 @@
 #include "debruijn_wide.h"
 #include "jb.h"
 #include "plugin.h"
+#include "plugin_out.h"
 #include "util.h"
 #include "xlist.h"
 
@@ -211,41 +212,19 @@ debruijn_plugin_cap (size_t   action,
 	return debruijn_plugin_rules[action].cap;
 }
 
-/* The output of a call. The lines gather in text and go to the call in
- * pieces. e is the first error of mcp_slot_write().
+/* Appends a line of at most DEBRUIJN_PLUGIN_LINE bytes to the output @p out
+ * (src/plugin_out.h), as printf() formats it.
  */
-struct debruijn_plugin_out {
-	struct mcp_slot *slot;
-	int              e;
-	uint32_t         len;
-	char             text[4096 - 16];
-};
-
-/* Writes the gathered lines of @p out to the call. */
-static void
-debruijn_plugin_flush (struct debruijn_plugin_out *out)
-{
-	size_t taken;
-	if (!out->e && out->len)
-		out->e = mcp_slot_write(out->slot, cstr_view_n(out->text, out->len), 0, &taken);
-	out->len = 0;
-}
-
-/* Appends a line of at most DEBRUIJN_PLUGIN_LINE bytes to the output @p out,
- * as printf() formats it.
- */
-#define debruijn_plugin_line(out, ...)                                            \
-        ((out)->len + DEBRUIJN_PLUGIN_LINE > sizeof (out)->text                   \
-         ? debruijn_plugin_flush(out) : (void)0,                                  \
-         util_text_printf_(&(out)->len, (out)->text, sizeof (out)->text, __VA_ARGS__))
+#define debruijn_plugin_line(out, ...) \
+        plugin_out_printf(out, DEBRUIJN_PLUGIN_LINE, __VA_ARGS__)
 
 /* Ends the call of @p out with its output, or as failed with the error of
  * mcp_slot_write().
  */
 static void
-debruijn_plugin_end (struct debruijn_plugin_out *out)
+debruijn_plugin_end (struct plugin_out *out)
 {
-	debruijn_plugin_flush(out);
+	plugin_out_flush(out);
 	if (out->e)
 		mcp_slot_fail(out->slot, out->e);
 	else
@@ -380,18 +359,6 @@ debruijn_plugin_space (struct cstr_view text)
 	return text;
 }
 
-/* Returns the value of the digit @p c of a base up to 16, or 16 for a byte
- * that is no digit.
- */
-static unsigned
-debruijn_plugin_digit (char c)
-{
-	if (c >= '0' && c <= '9')
-		return (unsigned)(c - '0');
-	char const letter = (char)(c | 0x20);
-	return letter >= 'a' && letter <= 'f' ? (unsigned)(letter - 'a') + 10U : 16U;
-}
-
 /* Returns the base of the prefix of the number at the start of @p text,
  * after white space and a minus sign: 16 for 0x, 2 for 0b and 8 for a 0
  * before a digit. Returns 0 for a number without a prefix, such as 0.
@@ -449,7 +416,7 @@ debruijn_plugin_number (struct cstr_view  text,
 		char const letter = (char)(text.data[1] | 0x20);
 		unsigned const prefix = 16U * (letter == 'x') + 2U * (letter == 'b');
 		if (prefix && (!base || base == prefix) &&
-		    debruijn_plugin_digit(text.data[2]) < prefix) {
+		    util_hex_digit((unsigned char)text.data[2]) < prefix) {
 			base = prefix;
 			text = cstr_view_slice(text, 2, SIZE_MAX);
 		}
@@ -467,7 +434,7 @@ debruijn_plugin_number (struct cstr_view  text,
 	bool wide = false;
 	bool over = false;
 	for (size_t i = 0; i < text.len; ++i) {
-		unsigned const digit = debruijn_plugin_digit(text.data[i]);
+		unsigned const digit = util_hex_digit((unsigned char)text.data[i]);
 		if (digit >= base)
 			return ret;
 		if (!n && !digit)
@@ -709,7 +676,7 @@ debruijn_plugin_ordered (unsigned                    order,
 
 /* expand: the child of @p seq for @p mask. */
 static void
-debruijn_plugin_expand (struct debruijn_plugin_out *out,
+debruijn_plugin_expand (struct plugin_out          *out,
                         struct debruijn_wide const *seq,
                         unsigned                    order,
                         uint64_t                    mask)
@@ -725,7 +692,7 @@ debruijn_plugin_expand (struct debruijn_plugin_out *out,
 
 /* collapse: the parent of @p seq and the mask of @p seq in the parent. */
 static void
-debruijn_plugin_collapse (struct debruijn_plugin_out *out,
+debruijn_plugin_collapse (struct plugin_out          *out,
                           struct debruijn_wide const *seq,
                           unsigned                    order)
 {
@@ -742,7 +709,7 @@ debruijn_plugin_collapse (struct debruijn_plugin_out *out,
 
 /* rank: the rank of @p seq. */
 static void
-debruijn_plugin_rank (struct debruijn_plugin_out *out,
+debruijn_plugin_rank (struct plugin_out          *out,
                       struct debruijn_wide const *seq,
                       unsigned                    order)
 {
@@ -788,7 +755,7 @@ debruijn_plugin_ancestors (struct debruijn_wide const *seq,
  * 17.09af.04653adf.
  */
 static void
-debruijn_plugin_path (struct debruijn_plugin_out *out,
+debruijn_plugin_path (struct plugin_out          *out,
                       struct debruijn_wide const *seq,
                       unsigned                    order)
 {
@@ -810,7 +777,7 @@ debruijn_plugin_path (struct debruijn_plugin_out *out,
  * 0 or EINVAL.
  */
 static int
-debruijn_plugin_locate (struct debruijn_plugin_out *out,
+debruijn_plugin_locate (struct plugin_out          *out,
                         struct debruijn_wide const *seq,
                         unsigned                    order)
 {
@@ -834,7 +801,7 @@ debruijn_plugin_row (struct debruijn_wide const *seq,
                      unsigned                    order,
                      void                       *arg)
 {
-	struct debruijn_plugin_out *out = arg;
+	struct plugin_out *out = arg;
 	debruijn_plugin_line(out, "0x%s%c", debruijn_plugin_hex(seq, order).text,
 	                     order == DEBRUIJN_MIN_ORDER ? '\n' : ' ');
 	int e = debruijn_plugin_locate(out, seq, order);
@@ -858,7 +825,7 @@ debruijn_plugin_store (struct debruijn_wide const *seq,
  * @p limit of them.
  */
 static void
-debruijn_plugin_children (struct debruijn_plugin_out *out,
+debruijn_plugin_children (struct plugin_out          *out,
                           struct debruijn_wide const *seq,
                           unsigned                    order,
                           uint64_t                    first,
@@ -899,7 +866,7 @@ static_assert(DEBRUIJN_MIN_ORDER == 2 && DEBRUIJN_WIDE_MAX_ORDER == 8, "the list
 
 /* The body of debruijn_plugin_windows() for the order @p order. */
 static force_inline void
-debruijn_plugin_windows_ (struct debruijn_plugin_out *out,
+debruijn_plugin_windows_ (struct plugin_out          *out,
                           struct debruijn_wide const *seq,
                           unsigned                    order)
 {
@@ -916,7 +883,7 @@ debruijn_plugin_windows_ (struct debruijn_plugin_out *out,
  * (debruijn_wide_window()). The sequence can be in any rotation.
  */
 static void
-debruijn_plugin_windows (struct debruijn_plugin_out *out,
+debruijn_plugin_windows (struct plugin_out          *out,
                          struct debruijn_wide const *seq,
                          unsigned                    order)
 {
@@ -930,7 +897,7 @@ debruijn_plugin_windows (struct debruijn_plugin_out *out,
 
 /* The body of debruijn_plugin_cycles() for the order @p order. */
 static force_inline void
-debruijn_plugin_cycles_ (struct debruijn_plugin_out *out,
+debruijn_plugin_cycles_ (struct plugin_out          *out,
                          struct debruijn_wide const *seq,
                          unsigned                    order,
                          unsigned                    rot)
@@ -973,7 +940,7 @@ debruijn_plugin_cycles_ (struct debruijn_plugin_out *out,
  * no line before it.
  */
 static void
-debruijn_plugin_cycles (struct debruijn_plugin_out *out,
+debruijn_plugin_cycles (struct plugin_out          *out,
                         struct debruijn_wide const *seq,
                         unsigned                    order,
                         unsigned                    rot)
@@ -1328,7 +1295,7 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 	}
 	if (mcp_slot_offset(slot, args))
 		return;
-	struct debruijn_plugin_out out = { .slot = slot };
+	struct plugin_out out = plugin_out(slot);
 	switch ((enum debruijn_plugin_action)action) {
 	case DEBRUIJN_PLUGIN_EXPAND:
 		debruijn_plugin_expand(&out, &normal, order, number.limb[0]);
