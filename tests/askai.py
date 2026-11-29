@@ -20886,15 +20886,26 @@ def collatz_groups(n, plus):
     return groups
 
 
+COLLATZ_COLUMNS = ("step", "bits", "ones", "groups", "lone", "free", "touch", "carry",
+                   "relay", "lone0", "middle", "extra", "halvings")
+
+
 def collatz_tally(n, plus):
     """The counts of the odd number @p n in the order of COLLATZ_TALLY_LIST()
-    (src/collatz.h): bits, ones, groups, lone, free, touch, carry, relay."""
+    (src/collatz.h): bits, ones, groups, lone, free, touch, carry, relay,
+    lone0, middle, extra. lone0 is the groups of one bit that no carry
+    enters, middle the groups of 3 or more bits and the groups of 2 bits
+    that a carry enters, and extra the bits that the product is longer than
+    the number."""
     groups = collatz_groups(n, plus)
     events = [g[4] for g in groups]
     return [n.bit_length(), bin(n).count("1"), len(groups),
             sum(g[1] == 1 for g in groups), events.count("free"),
             events.count("touch"), events.count("carry"),
-            sum(g[1] == 1 and g[4] == "carry" for g in groups)]
+            sum(g[1] == 1 and g[4] == "carry" for g in groups),
+            sum(g[1] == 1 and not g[2] for g in groups),
+            sum(g[1] + g[2] > 2 for g in groups),
+            (3 * n + plus).bit_length() - n.bit_length()]
 
 
 def collatz_steps(n, plus=1, first=0, steps=None, absolute=False):
@@ -20917,20 +20928,66 @@ def collatz_steps(n, plus=1, first=0, steps=None, absolute=False):
     return out, n, shift, sum(row[3] for row in out) + (0 if first else low)
 
 
+def collatz_totals(rows, plus):
+    """The sum of each count of collatz_tally() over the numbers of the
+    steps @p rows of collatz_steps()."""
+    return [sum(column) for column in
+            zip(*(collatz_tally(x, plus) for _, x, _, _, _ in rows))] or [0] * 11
+
+
 def collatz_sums(n, **how):
     rows, _, _, halvings = collatz_steps(n, **how)
-    plus = how.get("plus", 1)
-    totals = [sum(column) for column in
-              zip(*(collatz_tally(x, plus) for _, x, _, _, _ in rows))] or [0] * 8
-    names = ("bits", "ones", "groups", "lone", "free", "touch", "carry", "relay")
+    totals = collatz_totals(rows, how.get("plus", 1))
     return f"steps     {len(rows)}\nhalvings  {halvings}\n" + \
-        "".join(f"{name:<9} {value}\n" for name, value in zip(names, totals))
+        "".join(f"{name:<9} {value}\n" for name, value in zip(COLLATZ_COLUMNS[1:9], totals))
 
 
-def collatz_table(n, **how):
+def collatz_table(n, columns=COLLATZ_COLUMNS[:9] + COLLATZ_COLUMNS[-1:], **how):
+    """The output of table: for each step the columns @p columns, names of
+    COLLATZ_COLUMNS."""
     plus = how.get("plus", 1)
-    return "".join("\t".join(map(str, [t] + collatz_tally(x, plus) + [v])) + "\n"
+    return "".join("\t".join(str(([t] + collatz_tally(x, plus) + [v])[COLLATZ_COLUMNS.index(c)])
+                             for c in columns) + "\n"
                    for t, x, _, v, _ in collatz_steps(n, **how)[0])
+
+
+def collatz_profile(n, **how):
+    """The output of profile: the numbers of the output are the numbers of
+    its steps and the number after the last step."""
+    plus = how.get("plus", 1)
+    rows, last, _, _ = collatz_steps(n, **how)
+    # An output that starts after the end of the sequence starts at the
+    # number 1, whose step is the number of steps of the sequence.
+    first = rows[0][0] if rows else len(collatz_steps(n)[0])
+    numbers = [x for _, x, _, _, _ in rows] + [last]
+    less = [k for k, x in enumerate(numbers) if x < numbers[0]]
+    values = [("low", (n & -n).bit_length() - 1), ("first", first), ("steps", len(rows)),
+              ("stop", "one" if plus and last == 1 else "steps"),
+              ("halvings", sum(v for _, _, _, v, _ in rows))]
+    values += zip(COLLATZ_COLUMNS[1:12], collatz_totals(rows, plus))
+    for name, x in (("start", numbers[0]), ("end", last)):
+        values += zip((f"{name}_bits", f"{name}_ones", f"{name}_groups"), collatz_tally(x, plus))
+    values += [("peak_bits", max(numbers).bit_length()),
+               ("peak_step", first + numbers.index(max(numbers))),
+               ("descent", first + less[0] if less else "-")]
+    return "".join(f"{name:<14}{value}\n" for name, value in values)
+
+
+def collatz_chains(n, **how):
+    """The output of chains. A chain is a maximal run of groups of one bit
+    with one 0 bit between two: in the bits of a number from the lowest, a
+    1 bit between two bits that are not 1, and then 0 1 as often as that
+    1 bit is such a bit too."""
+    plus = how.get("plus", 1)
+    counts = {}
+    for _, x, _, _, _ in collatz_steps(n, **how)[0]:
+        carried = {pos: carry for pos, _, carry, _, _ in collatz_groups(x, plus)}
+        for chain in re.finditer(r"(?<!1)1(?!1)(?:01(?!1))*", bin(x)[:1:-1]):
+            key = (chain.start() != 0, not carried[chain.start()],
+                   (chain.end() - chain.start() + 1) // 2)
+            counts[key] = counts.get(key, 0) + 1
+    return "".join(f"{'inner' if inner else 'bottom'}\t{'-' if plain else 'c'}\t{length}\t"
+                   f"{count}\n" for (inner, plain, length), count in sorted(counts.items()))
 
 
 def collatz_list(n, **how):
@@ -21010,8 +21067,8 @@ def check_collatz(binary, up, collatz):
     """The collatz plugin (src/collatz_plugin.c): the tool collatz with each
     action, against outputs of the program collatz.c that the plugin was
     written from and against a model of the groups in Python, calls that run
-    in many slices, a call whose client closes the connection, and the
-    arguments that the tool refuses."""
+    in many slices, a call whose client closes the connection, calls that an
+    AI writes, and the arguments that the tool refuses."""
     collatz = os.path.realpath(collatz)
     # A number of 65536 bits is 19729 decimal digits long, and Python from
     # 3.11 on converts at most 4300 digits unless the limit is removed.
@@ -21044,9 +21101,14 @@ def check_collatz(binary, up, collatz):
             assert [t["name"] for t in tools] == ["ask_ai", "collatz"], tools
             schema = tools[1]["inputSchema"]
             assert schema["properties"]["action"]["enum"] == \
-                ["sums", "table", "groups", "rows", "images", "number"] and \
+                ["sums", "table", "groups", "rows", "images", "number", "profile",
+                 "chains"] and \
                 schema["required"] == ["action"] and \
+                schema["additionalProperties"] is False and \
+                schema["properties"]["columns"]["items"]["enum"] == list(COLLATZ_COLUMNS) and \
                 schema["properties"]["offset"]["description"] == OFFSET_ABOUT, schema
+            assert all(isinstance(p, dict) and p.get("description")
+                       for p in schema["properties"].values()), schema
             # The arguments that a call of each action can contain, for the
             # completion of clients, and the tool refuses every other
             # argument. Each action is in a set with n and in a set with the
@@ -21058,11 +21120,13 @@ def check_collatz(binary, up, collatz):
             takes = tools[1]["_meta"]["askai"]["takes"]
             assert takes == {
                 "sums": ways("steps"),
-                "table": ways("steps"),
+                "table": ways("steps", "columns"),
                 "groups": ways("steps", "abs"),
                 "rows": ways("steps", "abs"),
                 "images": ways("steps", "abs"),
-                "number": ways()}, takes
+                "number": ways(),
+                "profile": ways("steps"),
+                "chains": ways("steps")}, takes
             for action, sets in takes.items():
                 for other in set(schema["properties"]) - {"action"} - {a for s in sets for a in s}:
                     assert refused(ai, action=action, n=27, **{other: 1}) == \
@@ -21097,6 +21161,49 @@ def check_collatz(binary, up, collatz):
                 "   1000111\n  11c1c11\n10100001\n")
             assert ok(ai, action="number", n=27) == "0x1b\n"
             assert ok(ai, action="number", n=27, first=3) == "0x2f\n"
+            # The largest number of the sequence of 27 is 3077 at step 32, and
+            # the first number under 27 is 23 at step 37.
+            assert ok(ai, action="profile", n=27) == (
+                "low           0\nfirst         0\nsteps         41\n"
+                "stop          one\nhalvings      70\nbits          338\n"
+                "ones          204\ngroups        113\nlone          64\n"
+                "free          18\ntouch         22\ncarry         32\n"
+                "relay         13\nlone0         29\nmiddle        42\n"
+                "extra         66\nstart_bits    5\nstart_ones    4\n"
+                "start_groups  2\nend_bits      1\nend_ones      1\n"
+                "end_groups    1\npeak_bits     12\npeak_step     32\n"
+                "descent       37\n")
+            assert ok(ai, action="number", n=27, first=32) == f"{3077:#x}\n" and \
+                ok(ai, action="number", n=27, first=37) == f"{23:#x}\n"
+            # The chains of 27: 0b11011 has none, and step 1 is 0b101001,
+            # with a chain of one bit that the + 1 enters and a chain of two
+            # bits that no carry enters.
+            assert ok(ai, action="chains", n=27, steps=2) == "bottom\tc\t1\t1\ninner\t-\t2\t1\n"
+            assert ok(ai, action="chains", n=27) == (
+                "bottom\tc\t1\t13\nbottom\tc\t2\t4\ninner\tc\t1\t8\n"
+                "inner\tc\t2\t1\ninner\tc\t4\t1\ninner\t-\t1\t15\ninner\t-\t2\t7\n")
+            # A carry that enters a chain makes the image of every group 0:
+            # 0b1010101010101 is one chain, and 3n + 1 is 2^14.
+            assert ok(ai, action="chains", n="0b1010101010101") == "bottom\tc\t7\t1\n" and \
+                ok(ai, action="table", n="0b1010101010101", columns=["halvings"]) == "14\n"
+            # Without + 1 no carry enters the chain, and its image is one
+            # run of 1 bits.
+            assert ok(ai, action="chains", n="0b1010101010101", triple=True) == \
+                "bottom\t-\t7\t1\n" and \
+                ok(ai, action="number", n="0b1010101010101", triple=True, first=1) == \
+                f"{(1 << 14) - 1:#x}\n"
+            # The columns of table in the order of the argument. The counts
+            # of the next number are sums of the counts of a number.
+            assert ok(ai, action="table", n=27, steps=3,
+                      columns=["extra", "step", "lone0", "middle", "step"]) == \
+                "2\t0\t0\t2\t0\n1\t1\t2\t0\t1\n2\t2\t0\t1\t2\n"
+            lines = [list(map(int, line.split("\t")))
+                     for line in ok(ai, action="table", n=27, columns=list(COLLATZ_COLUMNS))
+                     .splitlines()]
+            for (_, bits, ones, groups, _, free, _, carry, _, lone0, middle, extra,
+                 halvings), following in zip(lines, lines[1:]):
+                assert following[1:4] == [bits + extra - halvings, ones + lone0 - carry,
+                                          groups + middle + free - lone0 - carry], following
             # The number in each notation, and the 0 bits at the low end of
             # an even number, which sums counts as halvings.
             for n in (27, "27", "0x1b", "0X1B", "0b11011", "033", " \t27", "0x001b"):
@@ -21125,6 +21232,13 @@ def check_collatz(binary, up, collatz):
                         ({} if how.get("plus", 1) else {"triple": True})
                     assert ok(ai, action="sums", **args) == collatz_sums(n, **how), args
                     assert ok(ai, action="table", **args) == collatz_table(n, **how), args
+                    assert ok(ai, action="table", columns=list(COLLATZ_COLUMNS), **args) == \
+                        collatz_table(n, COLLATZ_COLUMNS, **how), args
+                    assert ok(ai, action="table", columns=["lone0", "halvings", "extra"],
+                              **args) == \
+                        collatz_table(n, ("lone0", "halvings", "extra"), **how), args
+                    assert ok(ai, action="profile", **args) == collatz_profile(n, **how), args
+                    assert ok(ai, action="chains", **args) == collatz_chains(n, **how), args
                     for absolute in (False, True):
                         more = args | ({"abs": True} if absolute else {})
                         how_abs = how | {"absolute": absolute}
@@ -21146,6 +21260,43 @@ def check_collatz(binary, up, collatz):
             assert ok(ai, action="images", n=27, first=41) == "1\n"
             assert ok(ai, action="number", n=27, first=1000) == "0x1\n"
             assert ok(ai, action="sums", n=27, first=1000).startswith("steps     0\n")
+            assert ok(ai, action="chains", n=27, first=1000) == ""
+            assert ok(ai, action="profile", n=27, first=1000) == collatz_profile(27, first=1000) \
+                and ok(ai, action="profile", n=27, first=1000).startswith(
+                    "low           0\nfirst         41\nsteps         0\nstop          one\n")
+            # sums adds the 0 bits that were removed from n to the halvings
+            # of an output that starts at step 0, as the program collatz.c
+            # does, and profile prints them as low.
+            assert ok(ai, action="sums", n=54).splitlines()[1] == "halvings  71" and \
+                ok(ai, action="profile", n=54).splitlines()[:5] == [
+                    "low           1", "first         0", "steps         41",
+                    "stop          one", "halvings      70"]
+            assert ok(ai, action="sums", n=64) == collatz_sums(64) and \
+                ok(ai, action="sums", n=64).splitlines()[:2] == ["steps     0", "halvings  6"] \
+                and ok(ai, action="profile", n=64) == collatz_profile(64) and \
+                ok(ai, action="profile", n=64).splitlines()[:5] == [
+                    "low           6", "first         0", "steps         0",
+                    "stop          one", "halvings      0"]
+            # The outputs of profile for the parts of a sequence make the
+            # output for the whole: a part starts at the number where the
+            # part before it ends, and the sums add up.
+            n = collatz_random(300, 8)
+            whole = dict(line.split() for line in ok(ai, action="profile", bits=300, seed=8)
+                         .splitlines())
+            cuts = [0, 1, 50, 51, 400, int(whole["steps"])]
+            parts = [dict(line.split() for line in ok(ai, action="profile", bits=300, seed=8,
+                                                      first=a, steps=b - a).splitlines())
+                     for a, b in zip(cuts, cuts[1:])]
+            assert [p["first"] for p in parts] == list(map(str, cuts[:-1])) and \
+                [p["stop"] for p in parts] == ["steps"] * 4 + ["one"], parts
+            for name in ("steps", "halvings") + COLLATZ_COLUMNS[1:12]:
+                assert sum(int(p[name]) for p in parts) == int(whole[name]), name
+            for before, after in zip(parts, parts[1:]):
+                assert [before[f"end_{k}"] for k in ("bits", "ones", "groups")] == \
+                    [after[f"start_{k}"] for k in ("bits", "ones", "groups")], (before, after)
+            assert max(int(p["peak_bits"]) for p in parts) == int(whole["peak_bits"]) and \
+                whole["peak_step"] in [p["peak_step"] for p in parts], (parts, whole)
+            assert whole == dict(line.split() for line in collatz_profile(n).splitlines())
             # The offset of a paged tool is a byte of the output.
             table = ok(ai, action="table", n=27)
             assert len(table.splitlines()) == 41 and \
@@ -21264,6 +21415,10 @@ def check_collatz(binary, up, collatz):
                       "each at most 18446744073709551614.")
             random = ("bits must be a whole number from 1 to 65536, and seed a whole number "
                       "from 0 to 18446744073709551614.")
+            no_columns = ("The columns argument must be an array of 1 to 16 of: " +
+                          ", ".join(COLLATZ_COLUMNS) + ".")
+            assert ok(ai, action="table", n=27, steps=1, columns=["bits"] * 16) == \
+                "\t".join(["5"] * 16) + "\n"
             # askai parses the arguments that an AI writes for a call without
             # JSON_TOKENER_STRICT, and json-c stores an integer over 2^64 - 1
             # as 2^64 - 1 then. The tool refuses that value of an argument,
@@ -21328,16 +21483,22 @@ def check_collatz(binary, up, collatz):
                      "The triple argument must be true or false."),
                     ({"action": "rows", "n": 27, "abs": 0},
                      "The abs argument must be true or false."),
+                    ({"action": "table", "n": 27, "columns": []}, no_columns),
+                    ({"action": "table", "n": 27, "columns": "bits"}, no_columns),
+                    ({"action": "table", "n": 27, "columns": ["bits", "Bits"]}, no_columns),
+                    ({"action": "table", "n": 27, "columns": ["bits", 1]}, no_columns),
+                    ({"action": "table", "n": 27, "columns": ["bits"] * 17}, no_columns),
+                    ({"action": "table", "n": 27, "columns": {"bits": 1}}, no_columns),
                     ({"action": "sums", "n": 27, "bits": 64},
                      "sums takes one number: n, or bits."),
                     ({"action": "sums"}, "sums needs the argument n."),
                     ({"action": "number", "seed": 4}, "number needs the argument n."),
                     ({"action": "sum", "n": 27},
                      "The action argument must be one of: sums, table, groups, rows, "
-                     "images, number."),
+                     "images, number, profile, chains."),
                     ({"n": 27},
                      "The action argument must be one of: sums, table, groups, rows, "
-                     "images, number."),
+                     "images, number, profile, chains."),
                     ({"action": "sums", "n": 27, "x": 1},
                      "x is not an argument of the tool."),
                     ({"action": "sums", "n": 27, "offset": -1}, None)):
@@ -21345,8 +21506,10 @@ def check_collatz(binary, up, collatz):
                 assert got == text if text else "offset" in got, (arguments, got)
     print("collatz: sums, table, groups, rows, images and number against outputs of "
           "collatz.c and against a model, for a part of the steps, with abs and without "
-          "+ 1; numbers in each notation, pseudorandom numbers; calls of many slices, a "
-          "closed connection; refused numbers, limits and arguments: PASS")
+          "+ 1; the columns of table, profile for the parts of a sequence, chains; "
+          "numbers in each notation, pseudorandom numbers; calls of many slices, a "
+          "closed connection; integers that json-c cut in the calls of an AI; refused "
+          "numbers, limits and arguments: PASS")
 
 
 def check_godbolt(binary, up, godbolt):

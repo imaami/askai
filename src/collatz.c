@@ -92,23 +92,6 @@ collatz_group_next (struct collatz_group *g,
 	return true;
 }
 
-/*
- * Length: the top bit of the product is the top bit of the highest
- * image.
- *
- * 1 bits: an image that is 2 bits wider than its group is as many
- * 1 bits as the group, and an image that is 1 bit wider is one more.
- * A carry at the gap above an image removes the top bit of the image.
- *
- * Groups: the middle run 1^(L-2) or 1^(L-1) of an image is between two
- * 0 bits. The top bit of an image that is 2 bits wider than its group
- * is above a 0 bit, and it is the lowest bit of a run unless a carry
- * removes it. The lowest bit of an image is 1 when no carry enters. It
- * is the lowest bit of a run above a free gap and in the lowest group;
- * above a touch it is in the run of the top bit below it.
- *
- * Lowest 1 bit: it is in the lowest image that is not 0.
- */
 struct collatz_step
 collatz_step (mp_srcptr n,
               mp_size_t limbs,
@@ -116,8 +99,7 @@ collatz_step (mp_srcptr n,
 {
 	enum : uint64_t { NONE = UINT64_MAX };
 	struct collatz_step s = {
-		.groups = !plus,
-		.low    = NONE,
+		.low = NONE,
 	};
 	struct collatz_group g = collatz_group(n, limbs, plus);
 
@@ -128,12 +110,10 @@ collatz_step (mp_srcptr n,
 		s.tally[COLLATZ_TALLY_GROUPS]++;
 		s.tally[COLLATZ_TALLY_LONE] += g.len == 1;
 		s.tally[COLLATZ_TALLY_RELAY] += relay;
+		s.tally[COLLATZ_TALLY_LONE0] += g.extra == 1;
+		s.tally[COLLATZ_TALLY_MIDDLE] += g.len + g.carried > 2;
 		if (g.gap)
 			s.tally[g.event]++;
-
-		s.ones += g.extra == 1;
-		s.groups += g.len + g.carried > 2;
-		s.groups += g.extra == 2 && g.event != COLLATZ_CARRY;
 
 		/* The image of a lone bit with a carry in and a carry
 		 * out is 0. The lowest bit of an image with a carry in
@@ -147,9 +127,17 @@ collatz_step (mp_srcptr n,
 	} while (collatz_group_next(&g, n, limbs));
 
 	s.tally[COLLATZ_TALLY_BITS] = g.pos + g.len;
-	s.bits = g.pos + g.len + g.extra;
-	s.ones += s.tally[COLLATZ_TALLY_ONES] - s.tally[COLLATZ_TALLY_CARRY];
-	s.groups += s.tally[COLLATZ_TALLY_FREE];
+	s.tally[COLLATZ_TALLY_EXTRA] = g.extra;
+
+	/* The sums of struct collatz_step. A top bit that a carry removes
+	 * is the top bit of an image that is 2 bits wider than its group,
+	 * so the sums with a minus are not negative. */
+	s.bits = s.tally[COLLATZ_TALLY_BITS] + s.tally[COLLATZ_TALLY_EXTRA];
+	s.ones = s.tally[COLLATZ_TALLY_ONES] + s.tally[COLLATZ_TALLY_LONE0]
+	         - s.tally[COLLATZ_TALLY_CARRY];
+	s.groups = s.tally[COLLATZ_TALLY_GROUPS] + s.tally[COLLATZ_TALLY_MIDDLE]
+	           + s.tally[COLLATZ_TALLY_FREE] + !plus
+	           - s.tally[COLLATZ_TALLY_LONE0] - s.tally[COLLATZ_TALLY_CARRY];
 	return s;
 }
 

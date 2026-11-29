@@ -1,6 +1,6 @@
 /** @file Unit tests of the groups of 1 bits of a number in
  *  src/collatz.c. The counts of a number and the four properties of the
- *  product that collatz_step() computes from the groups are compared with
+ *  product that collatz_step() computes from the counts are compared with
  *  the number and the product themselves, read bit by bit: for every
  *  number of up to 16 bits, and for numbers of several limbs with groups
  *  and gaps across the ends of limbs. The carry into each group is
@@ -81,6 +81,7 @@ check_step (mp_srcptr n,
 	CHECK(s.tally[COLLATZ_TALLY_LONE] == of_n.lone);
 	CHECK(s.tally[COLLATZ_TALLY_FREE] + s.tally[COLLATZ_TALLY_TOUCH]
 	      + s.tally[COLLATZ_TALLY_CARRY] + 1 == of_n.groups);
+	CHECK(s.tally[COLLATZ_TALLY_EXTRA] == of_m.bits - of_n.bits);
 	CHECK(s.bits == of_m.bits);
 	CHECK(s.ones == of_m.ones);
 	CHECK(s.groups == of_m.groups);
@@ -96,14 +97,18 @@ check_step (mp_srcptr n,
 	struct collatz_group g = collatz_group(n, limbs, plus);
 	uint64_t groups = 0;
 	uint64_t relays = 0;
+	uint64_t lone0 = 0;
+	uint64_t middle = 0;
 	uint64_t top = 0;
 
 	do {
+		bool const carried = mpz_tstbit(carries, g.pos);
+
 		CHECK(mpz_tstbit(x, g.pos) && g.len);
 		CHECK(!g.pos || !mpz_tstbit(x, g.pos - 1));
 		CHECK(mpz_scan0(x, g.pos) == g.pos + g.len);
-		CHECK(g.carried == (uint32_t)mpz_tstbit(carries, g.pos));
-		CHECK(g.extra == 1U + (g.len > 1 || g.carried));
+		CHECK(g.carried == carried);
+		CHECK(g.extra == 1U + (g.len > 1 || carried));
 		CHECK(g.gap
 		      ? mpz_scan1(x, g.pos + g.len) == g.pos + g.len + g.gap
 		      : g.event == COLLATZ_FREE);
@@ -113,11 +118,26 @@ check_step (mp_srcptr n,
 		                                     : COLLATZ_TOUCH));
 		++groups;
 		relays += g.len == 1 && g.event == COLLATZ_CARRY;
+
+		/* The image of a lone bit that no carry enters is 11. The
+		 * image of every other group is 1 0, a run of 1 bits that
+		 * is as long as the group without 2 bits or without 1 bit
+		 * if a carry enters, and then 0 1 or 0. */
+		lone0 += g.len == 1 && !carried;
+		middle += g.len + carried > 2;
 		top = g.pos + g.len;
 	} while (collatz_group_next(&g, n, limbs));
 
 	CHECK(groups == of_n.groups);
 	CHECK(relays == s.tally[COLLATZ_TALLY_RELAY]);
+	CHECK(lone0 == s.tally[COLLATZ_TALLY_LONE0]);
+	CHECK(middle == s.tally[COLLATZ_TALLY_MIDDLE]);
+
+	/* The counts of the product are sums of the counts of the number
+	 * (struct collatz_step). */
+	CHECK(of_m.ones + s.tally[COLLATZ_TALLY_CARRY] == of_n.ones + lone0);
+	CHECK(of_m.groups + lone0 + s.tally[COLLATZ_TALLY_CARRY]
+	      == of_n.groups + middle + s.tally[COLLATZ_TALLY_FREE] + !plus);
 	CHECK(top == of_n.bits);
 	CHECK(!g.gap && !collatz_group_next(&g, n, limbs));
 
@@ -277,6 +297,9 @@ check_sequence (void)
 		[COLLATZ_TALLY_TOUCH]  = 22,
 		[COLLATZ_TALLY_CARRY]  = 32,
 		[COLLATZ_TALLY_RELAY]  = 13,
+		[COLLATZ_TALLY_LONE0]  = 29,
+		[COLLATZ_TALLY_MIDDLE] = 42,
+		[COLLATZ_TALLY_EXTRA]  = 66,
 	};
 	uint64_t total[COLLATZ_TALLIES] = {};
 	uint64_t halvings = 0;
@@ -303,6 +326,9 @@ check_sequence (void)
 	}
 	CHECK(steps == 41 && halvings == 70);
 	CHECK(!memcmp(total, sums, sizeof total));
+
+	/* The sequence is from a number of 5 bits to a number of 1 bit. */
+	CHECK(5 + total[COLLATZ_TALLY_EXTRA] - halvings == 1);
 }
 
 int

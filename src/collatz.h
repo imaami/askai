@@ -48,17 +48,22 @@
 static_assert(GMP_NAIL_BITS == 0, "every bit of a limb is a bit of the number");
 
 /** The counts of one number: X(ID, name). The counts of the gaps are in
- *  the order of enum collatz_event.
+ *  the order of enum collatz_event. The counts after relay are the terms
+ *  of the product that the other counts do not contain (struct
+ *  collatz_step).
  */
-#define COLLATZ_TALLY_LIST(X)                                   \
-        X(BITS,   "bits")   /* length */                        \
-        X(ONES,   "ones")   /* 1 bits */                        \
-        X(GROUPS, "groups")                                     \
-        X(LONE,   "lone")   /* groups of one bit */             \
-        X(FREE,   "free")   /* gaps by event */                 \
-        X(TOUCH,  "touch")                                      \
-        X(CARRY,  "carry")                                      \
-        X(RELAY,  "relay")  /* carries out of a lone bit */
+#define COLLATZ_TALLY_LIST(X)                                       \
+        X(BITS,   "bits")    /* length */                           \
+        X(ONES,   "ones")    /* 1 bits */                           \
+        X(GROUPS, "groups")                                         \
+        X(LONE,   "lone")    /* groups of one bit */                \
+        X(FREE,   "free")    /* gaps by event */                    \
+        X(TOUCH,  "touch")                                          \
+        X(CARRY,  "carry")                                          \
+        X(RELAY,  "relay")   /* carries out of a lone bit */        \
+        X(LONE0,  "lone0")   /* lone bits that no carry enters */   \
+        X(MIDDLE, "middle")  /* images with a middle run of 1s */   \
+        X(EXTRA,  "extra")   /* extra width of the top group */
 
 #define COLLATZ_TALLY_ENUM(id, ...) COLLATZ_TALLY_##id,
 enum collatz_tally : uint8_t {
@@ -86,7 +91,31 @@ struct collatz_group {
 
 /**
  * The counts of one number, and the product 3n or 3n + 1 as far as the
- * groups of n determine it without a multiplication.
+ * groups of n determine it without a multiplication. The four properties
+ * of the product are sums of the counts:
+ *
+ *     bits   = bits + extra
+ *     ones   = ones + lone0 - carry
+ *     groups = groups + middle + free - lone0 - carry, and 1 more in 3n
+ *
+ * Length: the top bit of the product is the top bit of the highest image,
+ * and extra is the extra width of that image.
+ *
+ * 1 bits: an image that is 2 bits wider than its group is as many 1 bits
+ * as the group, and an image that is 1 bit wider is one more: the image
+ * of a lone bit that no carry enters, which lone0 counts. A carry at the
+ * gap above an image removes the top bit of the image.
+ *
+ * Groups: the middle run 1^(L-2) or 1^(L-1) of an image is between two
+ * 0 bits. middle counts the images with such a run: of a group of 3 or
+ * more bits, and of a group of 2 bits that a carry enters. The top bit of
+ * an image that is 2 bits wider than its group is above a 0 bit, and it
+ * is the lowest bit of a run unless a carry removes it. The lowest bit of
+ * an image is 1 when no carry enters. It is the lowest bit of a run above
+ * a free gap and in the lowest group; above a touch it is in the run of
+ * the top bit below it.
+ *
+ * Lowest 1 bit: it is in the lowest image that is not 0.
  */
 struct collatz_step {
 	uint64_t tally[COLLATZ_TALLIES];

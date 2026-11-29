@@ -2426,6 +2426,8 @@ The output of an action is its result alone, as the output of a calculator:
 | `rows` | the number of each step in binary, and then the number after the last step; the highest 0 bit of a gap is printed as `t` for a touch and as `c` for a carry |
 | `images` | for each step the row of the number, two rows with the images of the groups, the product, and an empty line; then the number after the last step |
 | `number` | the number of the step `first`, in hexadecimal, such as `0x1b` |
+| `profile` | a name and a value on a line, for the steps of the output: `low`, `first`, `steps`, `stop`, `halvings`, the sum of each count, `start_bits`, `start_ones`, `start_groups`, `end_bits`, `end_ones`, `end_groups`, `peak_bits`, `peak_step` and `descent` |
+| `chains` | a line for each kind and length of a chain in the numbers of the steps: `bottom` or `inner`, `c` if a carry enters the chain and `-` if none does, the length, and the count of those chains, with a tab between two |
 
 The output starts at the step `first`, 0 by default, and ends after `steps`
 steps, by default at the end of the sequence. The steps before `first` are
@@ -2467,6 +2469,58 @@ halvings of a step, from the first row of the output on, and `groups` adds
 the halvings of all earlier steps to each position. With `triple:true`, a
 step multiplies by 3 and adds nothing. Such a sequence never ends, and the
 default of `steps` is 1.
+
+`table` prints the columns that `columns` lists, in the order of the list:
+`step`, the counts `bits`, `ones`, `groups`, `lone`, `free`, `touch`,
+`carry`, `relay`, `lone0`, `middle` and `extra`, and `halvings`. Without
+`columns`, the columns are `step`, the counts from `bits` to `relay`, and
+`halvings`, as the program `collatz.c` prints them. The last three counts
+are the terms of the product that the other counts do not contain:
+
+- `lone0`: the groups of one bit that no carry enters. The image of such a
+  group is one bit wider than the group.
+- `middle`: the groups of 3 or more bits, and the groups of 2 bits that a
+  carry enters. The image of such a group contains a run of 1 bits between
+  two 0 bits.
+- `extra`: the extra width of the top group, 1 or 2. The product is that
+  many bits longer than the number.
+
+The next number of the sequence is `bits + extra - halvings` bits long. It
+has `ones + lone0 - carry` 1 bits in `groups + middle + free - lone0 -
+carry` groups, and one more group with `triple`. `table` with
+`columns:["halvings"]` prints the halvings of each step and nothing else.
+
+`profile` describes the steps of the output so that the outputs for the
+parts of a sequence make the output for the whole:
+
+- `low`: the 0 bits that were removed from `n` before step 0. `sums` adds
+  them to `halvings`, and `profile` does not.
+- `first`, `steps`: the first step of the output and the number of its
+  steps. If the sequence ends before the argument `first`, `first` is the
+  number of steps of the sequence and `steps` is 0.
+- `stop`: `one` if the number after the last step is 1, where the sequence
+  ends, and else `steps`.
+- `halvings`, and the sum of each of the eleven counts over the numbers of
+  the steps.
+- `start_bits`, `start_ones`, `start_groups`: three counts of the number of
+  the first step. `end_bits`, `end_ones`, `end_groups`: of the number after
+  the last step, which is the first number of an output that starts there.
+- `peak_bits`, `peak_step`: the length of the largest number, from the first
+  number to the number after the last step, and the step of that number.
+- `descent`: the first step whose number is less than the number of the
+  first step, or `-` if no number up to the number after the last step is.
+  With `first:0`, the sequence is below its start for the first time after
+  that many steps: 37 for 27.
+
+A chain is one group of one bit, or several such groups in a row with a gap
+of one 0 bit between two: the bits `10101`. Its length is the number of its
+groups. If a carry enters the lowest group of a chain, a carry enters every
+group of the chain, and the image of the chain is 0 bits. If none does, the
+images of the groups are one run of 1 bits. `chains` counts the chains of
+each length in the numbers of the steps: the chain at the low end of a
+number (`bottom`), which the + 1 enters, and the chains above it (`inner`).
+A bottom chain of k groups makes 2k halvings, or 2k + 1 if a longer group is
+one 0 bit above the chain.
 
 A call computes its sequence in slices of a quarter of a millisecond. The
 calls of other clients run between the slices. The sequence of a number of

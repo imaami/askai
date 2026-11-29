@@ -17,10 +17,11 @@
  * a calculator:
  *
  * - sums: the number of steps, the halvings, and the sum of each count of
- *   COLLATZ_TALLY_LIST() over the numbers of the steps, a name and a number
- *   on a line.
- * - table: a line for each step: the step, the counts of its number and
- *   the halvings, with a tab between two.
+ *   COLLATZ_TALLY_LIST() up to relay over the numbers of the steps, a name
+ *   and a number on a line. These are the lines of the program collatz.c.
+ * - table: a line for each step: the step, the counts of its number up to
+ *   relay and the halvings, with a tab between two, or the columns that
+ *   the argument columns lists.
  * - groups: a line for each group of the number of each step: the step,
  *   the position of the lowest bit, the length, c if a carry enters the
  *   group and - if none does, the gap above the group, and the event at
@@ -32,6 +33,15 @@
  *   of its groups, the product, and an empty line. Then the number after
  *   the last step.
  * - number: the number of the step first, in hexadecimal.
+ * - profile: a name and a value on a line, for the steps of the output:
+ *   the 0 bits that were removed from n, the first step, the number of
+ *   steps, whether the last number is 1, the halvings, the sum of every
+ *   count, three counts of the first number and of the number after the
+ *   last step, the largest number, and the first step whose number is less
+ *   than the first number (collatz_plugin_call_profile()).
+ * - chains: a line for each kind and length of a chain that the numbers of
+ *   the steps contain, with the count of those chains
+ *   (collatz_plugin_call_chains()).
  *
  * The output starts at the step first and ends after steps steps. The
  * steps before first are computed and not printed.
@@ -94,7 +104,14 @@ enum {
 	/* the most decimal digits whose value is always less than 2^64 */
 	COLLATZ_PLUGIN_CHUNK   = 19,
 	/* bytes of a line of table or groups, at most */
-	COLLATZ_PLUGIN_LINE    = 256,
+	COLLATZ_PLUGIN_LINE    = 384,
+	/* columns of a line of table, at most */
+	COLLATZ_PLUGIN_COLUMNS = 16,
+	/* bytes of the name of a line of profile, with the spaces after it */
+	COLLATZ_PLUGIN_NAME    = 14,
+	/* the counts of sums and of the columns of table without the
+	 * argument columns: the counts of the program collatz.c */
+	COLLATZ_PLUGIN_COUNTS  = COLLATZ_TALLY_RELAY + 1,
 	/* columns of a row, at most: the four rows of a step of images are
 	 * less than half of the bytes that a step of the loop can copy */
 	COLLATZ_PLUGIN_WIDTH   = LOOP_STEP_COPY / 8 - 2,
@@ -106,10 +123,10 @@ enum {
 };
 static_assert(COLLATZ_PLUGIN_BITS == 65536 && COLLATZ_PLUGIN_LONGEST == 131072,
               "the digits of 2^65536 - 1, and the texts of the tool");
-static_assert(JB_UINT_MAX == UINT64_C(18446744073709551614),
-              "the texts of the tool");
-static_assert((COLLATZ_TALLIES + 2) * (UTIL_DECIMAL + 1) <= COLLATZ_PLUGIN_LINE,
-              "a line of table");
+static_assert(JB_UINT_MAX == UINT64_C(18446744073709551614)
+              && COLLATZ_PLUGIN_COLUMNS == 16, "the texts of the tool");
+static_assert(COLLATZ_PLUGIN_COLUMNS * (UTIL_DECIMAL + 1)
+              <= COLLATZ_PLUGIN_LINE, "a line of table");
 
 /* The arguments of the tool: X(ID, name). */
 #define COLLATZ_PLUGIN_ARG_LIST(X) \
@@ -122,6 +139,7 @@ static_assert((COLLATZ_TALLIES + 2) * (UTIL_DECIMAL + 1) <= COLLATZ_PLUGIN_LINE,
         X(FIRST,  "first")         \
         X(STEPS,  "steps")         \
         X(ABS,    "abs")           \
+        X(COLUMNS, "columns")      \
         X(OFFSET, "offset")
 
 #define COLLATZ_PLUGIN_ARG_ENUM(id, ...) COLLATZ_PLUGIN_ARG_##id,
@@ -151,13 +169,15 @@ enum : uint32_t {
  * a call of the action can contain beside the number and
  * COLLATZ_PLUGIN_COMMON.
  */
-#define COLLATZ_PLUGIN_ACTION_LIST(X)            \
-        X(SUMS,   "sums",   A(STEPS))            \
-        X(TABLE,  "table",  A(STEPS))            \
-        X(GROUPS, "groups", A(STEPS) | A(ABS))   \
-        X(ROWS,   "rows",   A(STEPS) | A(ABS))   \
-        X(IMAGES, "images", A(STEPS) | A(ABS))   \
-        X(NUMBER, "number", 0)
+#define COLLATZ_PLUGIN_ACTION_LIST(X)                   \
+        X(SUMS,    "sums",    A(STEPS))                 \
+        X(TABLE,   "table",   A(STEPS) | A(COLUMNS))    \
+        X(GROUPS,  "groups",  A(STEPS) | A(ABS))        \
+        X(ROWS,    "rows",    A(STEPS) | A(ABS))        \
+        X(IMAGES,  "images",  A(STEPS) | A(ABS))        \
+        X(NUMBER,  "number",  0)                        \
+        X(PROFILE, "profile", A(STEPS))                 \
+        X(CHAINS,  "chains",  A(STEPS))
 
 #define COLLATZ_PLUGIN_ACTION_ENUM(id, ...) COLLATZ_PLUGIN_##id,
 enum collatz_plugin_action : uint16_t {
@@ -176,11 +196,43 @@ static uint32_t const collatz_plugin_more[] = {
 };
 #undef COLLATZ_PLUGIN_ACTION_MORE
 
+/* The columns of table: X(ID, name). The columns between step and
+ * halvings are the counts of a number, in the order of enum collatz_tally.
+ */
+#define COLLATZ_PLUGIN_COLUMN_LIST(X) \
+        X(STEP,     "step")           \
+        COLLATZ_TALLY_LIST(X)         \
+        X(HALVINGS, "halvings")
+
+static struct cstr_view const collatz_plugin_column_names[] = {
+	COLLATZ_PLUGIN_COLUMN_LIST(XL_VIEW)
+};
+
+enum {
+	COLLATZ_PLUGIN_COLUMN_STEP     = 0,
+	/* the place of the counts of a number in the columns */
+	COLLATZ_PLUGIN_COLUMN_TALLY    = 1,
+	COLLATZ_PLUGIN_COLUMN_HALVINGS = COLLATZ_TALLIES + 1,
+	/* an entry of the columns of a call that is no column */
+	COLLATZ_PLUGIN_COLUMN_NONE     = UINT8_MAX,
+};
+static_assert(array_size(collatz_plugin_column_names) == COLLATZ_TALLIES + 2,
+              "a column for the step, for each count and for the halvings");
+
 /* The names of the counts of a number. The name of an event is the name
  * of the count of the event.
  */
-static struct cstr_view const collatz_plugin_names[COLLATZ_TALLIES] = {
-	COLLATZ_TALLY_LIST(XL_VIEW)
+static struct cstr_view const *const collatz_plugin_names =
+	collatz_plugin_column_names + COLLATZ_PLUGIN_COLUMN_TALLY;
+
+/* The kinds of a chain, for the action chains: a chain is at the low end
+ * of the number or above it, and a carry enters the chain or none does.
+ * The lines of chains are in the order of the kinds.
+ */
+enum {
+	COLLATZ_PLUGIN_CHAIN_PLAIN = 1,  /* bit: no carry enters */
+	COLLATZ_PLUGIN_CHAIN_INNER = 2,  /* bit: above the low end */
+	COLLATZ_PLUGIN_CHAIN_KINDS = 4,
 };
 
 /* Writes @p n in decimal and a tab into the bytes before @p end. Returns
@@ -453,17 +505,30 @@ struct collatz_plugin_call {
 	struct loop                *loop;
 	/* Two rows of width + 1 bytes for rows and images, else nullptr. */
 	char                       *rows;
+	/* For chains: lengths rows, and the row of a length is the count of
+	 * the chains of that length of each kind. Else nullptr. */
+	uint64_t                  (*chains)[COLLATZ_PLUGIN_CHAIN_KINDS];
+	size_t                      lengths;
 	uint64_t                    first;    /* the first step of the output */
 	uint64_t                    end;      /* the step after the last step
 	                                         of the output */
 	uint64_t                    width;    /* columns of the widest row */
-	/* The halvings of the steps of the output, and the 0 bits at the low
-	 * end of the argument n if first is 0. */
-	uint64_t                    halvings;
+	uint64_t                    low;      /* the 0 bits that were removed
+	                                         from the low end of n */
+	uint64_t                    halvings; /* of the steps of the output */
 	uint64_t                    written;  /* the bytes of the output */
 	/* The sums of the counts of the numbers of the steps of the output. */
 	uint64_t                    total[COLLATZ_TALLIES];
+	/* For profile: the step of the largest number of the output so far,
+	 * and the limbs of that number in peak. */
+	uint64_t                    peak_step;
+	mp_size_t                   peak_limbs;
+	/* For profile: the first step after from.t whose number is less than
+	 * the number at the place from, or UINT64_MAX before that step. */
+	uint64_t                    descent;
 	struct collatz_step         s;        /* of n, in the phase print */
+	struct collatz_step         start;    /* of the number at the place
+	                                         from */
 	struct collatz_plugin_at    at;       /* the place of n */
 	struct collatz_plugin_at    from;     /* the place where the output
 	                                         starts */
@@ -473,19 +538,27 @@ struct collatz_plugin_call {
 	uint32_t                    on;
 	enum collatz_plugin_action  action;
 	enum collatz_plugin_phase   phase;
+	/* The columns of a line of table, as places in
+	 * collatz_plugin_column_names. The entries after the last column are
+	 * COLLATZ_PLUGIN_COLUMN_NONE. */
+	uint8_t                     columns[COLLATZ_PLUGIN_COLUMNS];
 	struct plugin_out           out;
 	/* The number of the sequence at the place at. */
 	mp_limb_t                   n[COLLATZ_PLUGIN_LIMBS];
 	/* The product of the last multiplication of n. */
 	mp_limb_t                   m[COLLATZ_PLUGIN_LIMBS];
-	/* For rows and images: a copy of the number at the place from. */
+	/* For rows, images and profile: a copy of the number at the place
+	 * from. */
 	mp_limb_t                   copy[COLLATZ_PLUGIN_LIMBS];
+	/* For profile: the largest number of the output so far. */
+	mp_limb_t                   peak[COLLATZ_PLUGIN_LIMBS];
 };
 
 /* Returns a new call of the action @p action in @p slot. The output of
- * the call is the steps from @p first to the step before @p end, and
- * @p on is the arguments of COLLATZ_PLUGIN_TOGGLES that are true. The new
- * call contains no number: collatz_plugin_call_read() stores the number.
+ * the call is the steps from @p first to the step before @p end, @p on is
+ * the arguments of COLLATZ_PLUGIN_TOGGLES that are true, and @p columns is
+ * the COLLATZ_PLUGIN_COLUMNS columns of a line of table. The new call
+ * contains no number: collatz_plugin_call_read() stores the number.
  * Returns nullptr and stores the error number in @p *e if memory runs out,
  * or if @p slot is nullptr.
  */
@@ -495,6 +568,7 @@ collatz_plugin_call_create (struct mcp_slot            *slot,
                             uint32_t                    on,
                             uint64_t                    first,
                             uint64_t                    end,
+                            uint8_t const              *columns,
                             int                        *e)
 {
 	struct loop *const loop = mcp_slot_loop(slot);
@@ -505,18 +579,22 @@ collatz_plugin_call_create (struct mcp_slot            *slot,
 	if (!c)
 		return nullptr;
 	*c = (struct collatz_plugin_call){
-		.loop   = loop,
-		.first  = first,
-		.end    = end,
-		.on     = on,
-		.action = action,
-		.out    = plugin_out(slot),
+		.loop    = loop,
+		.first   = first,
+		.end     = end,
+		.descent = UINT64_MAX,
+		.on      = on,
+		.action  = action,
+		.out     = plugin_out(slot),
 	};
+	memcpy(c->columns, columns, sizeof c->columns);
 	*e = 0;
 	return c;
 }
 
-/* Frees the call @p *p_call and its rows, and sets @p *p_call to nullptr. */
+/* Frees the call @p *p_call with its rows and its counts of chains, and
+ * sets @p *p_call to nullptr.
+ */
 static void
 collatz_plugin_call_destroy (struct collatz_plugin_call **p_call)
 {
@@ -526,6 +604,8 @@ collatz_plugin_call_destroy (struct collatz_plugin_call **p_call)
 		return;
 	free(c->rows);
 	c->rows = nullptr;
+	free(c->chains);
+	c->chains = nullptr;
 	free(c);
 	*p_call = nullptr;
 }
@@ -551,10 +631,9 @@ collatz_plugin_call_put (struct collatz_plugin_call *c,
 /* Stores the number of the call @p c in c->n: the pseudorandom number of
  * @p bits bits for @p seed if @p bits is not 0, and else the argument
  * @p n, a JSON integer or a string of a number. The 0 bits at the low end
- * of the number are removed, and they are halvings of an output that
- * starts at step 0. Returns 0, EINVAL if @p n is no number from 1 or a
- * JSON integer over JB_UINT_MAX, or ERANGE if @p n is longer than
- * COLLATZ_PLUGIN_BITS bits.
+ * of the number are removed, and c->low is their count. Returns 0, EINVAL
+ * if @p n is no number from 1 or a JSON integer over JB_UINT_MAX, or
+ * ERANGE if @p n is longer than COLLATZ_PLUGIN_BITS bits.
  */
 static int
 collatz_plugin_call_read (struct collatz_plugin_call *c,
@@ -579,24 +658,29 @@ collatz_plugin_call_read (struct collatz_plugin_call *c,
 	if (e)
 		return e;
 
-	uint64_t const low = mpn_scan1(c->n, 0);
-
-	c->at.limbs = collatz_shift(c->n, c->n, c->at.limbs, low);
-	if (!c->first)
-		c->halvings = low;
+	c->low = mpn_scan1(c->n, 0);
+	c->at.limbs = collatz_shift(c->n, c->n, c->at.limbs, c->low);
 	return 0;
 }
 
+/* Returns true if the sequence of @p c ends at the number of @p c: the
+ * number 1 of a sequence with + 1.
+ */
+static bool
+collatz_plugin_call_one (struct collatz_plugin_call const *c)
+{
+	return !(c->on & A(TRIPLE)) && c->at.limbs == 1 && c->n[0] == 1;
+}
+
 /* Returns true if the number of @p c is the last number before the step
- * @p last: the number of that step, or the number 1 of a sequence with
- * + 1, which ends there.
+ * @p last: the number of that step, or the number at the end of the
+ * sequence.
  */
 static bool
 collatz_plugin_call_ends (struct collatz_plugin_call const *c,
                           uint64_t                          last)
 {
-	return c->at.t == last
-	       || (!(c->on & A(TRIPLE)) && c->at.limbs == 1 && c->n[0] == 1);
+	return c->at.t == last || collatz_plugin_call_one(c);
 }
 
 /* Multiplies the number of @p c by 3 and adds 1, or nothing in a call with
@@ -774,21 +858,29 @@ collatz_plugin_call_groups (struct collatz_plugin_call *c)
 }
 
 /* Appends the line of table of the step of @p c to the output of @p c:
- * the step, the counts of the number, and @p low, the halvings.
+ * the columns of c->columns, of the step, the counts of the number, and
+ * @p low, the halvings.
  */
 static void
 collatz_plugin_call_table (struct collatz_plugin_call *c,
                            uint64_t                    low)
 {
+	uint64_t value[array_size(collatz_plugin_column_names)] = {
+		[COLLATZ_PLUGIN_COLUMN_STEP]     = c->at.t,
+		[COLLATZ_PLUGIN_COLUMN_HALVINGS] = low,
+	};
 	char line[COLLATZ_PLUGIN_LINE];
-	char *const end = line + sizeof line - 1;
-	char *at = end - util_decimal(end, low, 0).len;
+	char *at = line + sizeof line;
 
-	*end = '\n';
-	for (unsigned i = COLLATZ_TALLIES; i--; )
-		at = collatz_plugin_field(at, c->s.tally[i]);
-	at = collatz_plugin_field(at, c->at.t);
-	collatz_plugin_call_put(c, at, (size_t)(end + 1 - at));
+	memcpy(value + COLLATZ_PLUGIN_COLUMN_TALLY, c->s.tally,
+	       sizeof c->s.tally);
+	for (unsigned i = sizeof c->columns; i--; )
+		if (c->columns[i] != COLLATZ_PLUGIN_COLUMN_NONE)
+			at = collatz_plugin_field(at, value[c->columns[i]]);
+
+	/* A newline in place of the tab after the last column. */
+	line[sizeof line - 1] = '\n';
+	collatz_plugin_call_put(c, at, (size_t)(line + sizeof line - at));
 }
 
 /* Appends the number of @p c in hexadecimal to the output of @p c, as
@@ -813,36 +905,236 @@ collatz_plugin_call_hex (struct collatz_plugin_call *c)
 	collatz_plugin_call_put(c, "\n", 1);
 }
 
-/* Appends a line of sums to the output of @p c: @p name in a column of 10
- * bytes, and @p n.
+/* Appends a line of sums or of profile to the output of @p c: @p name in
+ * a column of @p column bytes, and @p value, which is at most UTIL_DECIMAL
+ * bytes long.
+ */
+static void
+collatz_plugin_call_named (struct collatz_plugin_call *c,
+                           size_t                      column,
+                           struct cstr_view            name,
+                           struct cstr_view            value)
+{
+	char line[COLLATZ_PLUGIN_NAME + UTIL_DECIMAL + 1];
+
+	memset(line, ' ', column);
+	memcpy(line, name.data, name.len);
+	memcpy(line + column, value.data, value.len);
+	line[column + value.len] = '\n';
+	collatz_plugin_call_put(c, line, column + value.len + 1);
+}
+
+/* Appends a line of sums or of profile to the output of @p c: @p name in
+ * a column of @p column bytes, and @p n.
  */
 static void
 collatz_plugin_call_sum (struct collatz_plugin_call *c,
+                         size_t                      column,
                          struct cstr_view            name,
                          uint64_t                    n)
 {
-	enum { COLUMN = 10 };
-	char line[COLUMN + UTIL_DECIMAL + 1];
-	char *const end = line + sizeof line - 1;
-	char *const at = end - util_decimal(end, n, 0).len - COLUMN;
+	char digits[UTIL_DECIMAL];
 
-	*end = '\n';
-	memset(at, ' ', COLUMN);
-	memcpy(at, name.data, name.len);
-	collatz_plugin_call_put(c, at, (size_t)(end + 1 - at));
+	collatz_plugin_call_named(c, column, name,
+	                          util_decimal(digits + sizeof digits, n, 0));
 }
 
 /* Appends the lines of sums of @p c to the output of @p c: the steps of
- * the output, the halvings, and the sum of each count.
+ * the output, the halvings, and the sum of each count of the program
+ * collatz.c. With the first step 0, the halvings contain the 0 bits that
+ * were removed from n, as the halvings of the program do.
  */
 static void
 collatz_plugin_call_sums (struct collatz_plugin_call *c)
 {
-	collatz_plugin_call_sum(c, CSTR_VIEW("steps"), c->at.t - c->from.t);
-	collatz_plugin_call_sum(c, CSTR_VIEW("halvings"), c->halvings);
-	for (unsigned i = 0; i < COLLATZ_TALLIES; ++i)
-		collatz_plugin_call_sum(c, collatz_plugin_names[i],
+	enum { COLUMN = 10 };
+
+	collatz_plugin_call_sum(c, COLUMN, CSTR_VIEW("steps"),
+	                        c->at.t - c->from.t);
+	collatz_plugin_call_sum(c, COLUMN, CSTR_VIEW("halvings"),
+	                        c->halvings + (c->first ? 0 : c->low));
+	for (unsigned i = 0; i < COLLATZ_PLUGIN_COUNTS; ++i)
+		collatz_plugin_call_sum(c, COLUMN, collatz_plugin_names[i],
 		                        c->total[i]);
+}
+
+/* Appends the lines of profile of @p c to the output of @p c, at the
+ * number after the last step of the output. A line is a name in a column
+ * of COLLATZ_PLUGIN_NAME bytes, and a value:
+ *
+ * - low: the 0 bits that were removed from the low end of n.
+ * - first, steps: the first step of the output, and the number of steps.
+ * - stop: one if the number after the last step is 1 in a sequence with
+ *   + 1, which ends there, and else steps.
+ * - halvings: of the steps of the output.
+ * - a line for each count of COLLATZ_TALLY_LIST(): the sum over the
+ *   numbers of the steps.
+ * - start_bits, start_ones, start_groups: of the number of the first step.
+ * - end_bits, end_ones, end_groups: of the number after the last step. It
+ *   is the number of the first step of an output that starts there.
+ * - peak_bits, peak_step: the bits of the largest number from the first
+ *   number to the number after the last step, and the step of that number.
+ * - descent: the first step whose number is less than the number of the
+ *   first step, or - if no number up to the number after the last step
+ *   is.
+ */
+static void
+collatz_plugin_call_profile (struct collatz_plugin_call *c)
+{
+	enum { COLUMN = COLLATZ_PLUGIN_NAME };
+	static struct cstr_view const counts[][3] = {
+		{
+			CSTR_VIEW_INIT("start_bits"),
+			CSTR_VIEW_INIT("start_ones"),
+			CSTR_VIEW_INIT("start_groups"),
+		},
+		{
+			CSTR_VIEW_INIT("end_bits"),
+			CSTR_VIEW_INIT("end_ones"),
+			CSTR_VIEW_INIT("end_groups"),
+		},
+	};
+	static_assert(COLLATZ_TALLY_BITS == 0 && COLLATZ_TALLY_ONES == 1
+	              && COLLATZ_TALLY_GROUPS == 2, "the counts of a number");
+	struct collatz_step const *const of[] = { &c->start, &c->s };
+
+	collatz_plugin_call_sum(c, COLUMN, CSTR_VIEW("low"), c->low);
+	collatz_plugin_call_sum(c, COLUMN, CSTR_VIEW("first"), c->from.t);
+	collatz_plugin_call_sum(c, COLUMN, CSTR_VIEW("steps"),
+	                        c->at.t - c->from.t);
+	collatz_plugin_call_named(c, COLUMN, CSTR_VIEW("stop"),
+	                          collatz_plugin_call_one(c)
+	                          ? CSTR_VIEW("one") : CSTR_VIEW("steps"));
+	collatz_plugin_call_sum(c, COLUMN, CSTR_VIEW("halvings"), c->halvings);
+	for (unsigned i = 0; i < COLLATZ_TALLIES; ++i)
+		collatz_plugin_call_sum(c, COLUMN, collatz_plugin_names[i],
+		                        c->total[i]);
+	for (unsigned k = 0; k < array_size(of); ++k)
+		for (unsigned i = 0; i < array_size(counts[k]); ++i)
+			collatz_plugin_call_sum(c, COLUMN, counts[k][i],
+			                        of[k]->tally[i]);
+	collatz_plugin_call_sum(c, COLUMN, CSTR_VIEW("peak_bits"),
+	                        collatz_bits(c->peak, c->peak_limbs));
+	collatz_plugin_call_sum(c, COLUMN, CSTR_VIEW("peak_step"),
+	                        c->peak_step);
+	if (c->descent == UINT64_MAX)
+		collatz_plugin_call_named(c, COLUMN, CSTR_VIEW("descent"),
+		                          CSTR_VIEW("-"));
+	else
+		collatz_plugin_call_sum(c, COLUMN, CSTR_VIEW("descent"),
+		                        c->descent);
+}
+
+/* Returns a negative number, 0 or a positive number as the number of
+ * @p c is less than, equal to or greater than the @p limbs limbs at
+ * @p other.
+ */
+static int
+collatz_plugin_call_cmp (struct collatz_plugin_call const *c,
+                         mp_srcptr                         other,
+                         mp_size_t                         limbs)
+{
+	if (c->at.limbs != limbs)
+		return c->at.limbs < limbs ? -1 : 1;
+	return mpn_cmp(c->n, other, limbs);
+}
+
+/* For profile: compares the number of @p c with the largest number of the
+ * output so far in c->peak, and with the number of the first step of the
+ * output in c->copy.
+ */
+static void
+collatz_plugin_call_compare (struct collatz_plugin_call *c)
+{
+	if (collatz_plugin_call_cmp(c, c->peak, c->peak_limbs) > 0) {
+		mpn_copyi(c->peak, c->n, c->at.limbs);
+		c->peak_limbs = c->at.limbs;
+		c->peak_step = c->at.t;
+	}
+	if (c->descent == UINT64_MAX
+	    && collatz_plugin_call_cmp(c, c->copy, c->from.limbs) < 0)
+		c->descent = c->at.t;
+}
+
+/* Adds the chains of the number of @p c to the counts in c->chains. A
+ * chain is one group of one bit, or several such groups in a row with a
+ * gap of one 0 bit between two: the bits 1 0 1 0 1 and so on. Its length
+ * is the number of its groups. A chain ends below a longer group and
+ * below a gap of 2 or more bits. If a carry enters the lowest group of a
+ * chain, a carry enters each of its groups, and the image of the chain is
+ * 0 bits. If none does, the images of its groups are one run of 1 bits.
+ * Returns 0, or ENOMEM if the counts cannot grow.
+ */
+static int
+collatz_plugin_call_chains (struct collatz_plugin_call *c)
+{
+	struct collatz_group g = collatz_group(c->n, c->at.limbs,
+	                                       !(c->on & A(TRIPLE)));
+	size_t len = 0;
+	unsigned kind = 0;
+
+	do {
+		if (g.len == 1) {
+			/* The lowest group of a chain is the kind of the
+			 * chain. */
+			if (!len) {
+				kind = g.pos ? COLLATZ_PLUGIN_CHAIN_INNER : 0;
+				if (!g.carried)
+					kind |= COLLATZ_PLUGIN_CHAIN_PLAIN;
+			}
+			++len;
+			if (g.gap == 1)
+				continue;
+		}
+		if (!len)
+			continue;
+
+		/* The row of a length is zero before its first chain. */
+		size_t const had = c->lengths;
+
+		if (util_grow(c->chains, c->lengths, len + 1))
+			return ENOMEM;
+		memset(c->chains + had, 0,
+		       (c->lengths - had) * sizeof *c->chains);
+		++c->chains[len][kind];
+		len = 0;
+	} while (collatz_group_next(&g, c->n, c->at.limbs));
+	return 0;
+}
+
+/* Appends the lines of chains of @p c to the output of @p c: a line for
+ * each kind and length of a chain that the numbers of the steps contain:
+ * bottom for a chain at the low end of a number or inner for a chain above
+ * it, c if a carry enters the chain or - if none does, the length, and the
+ * count of those chains, with a tab between two. The lines are in the
+ * order of the kinds, and then of the lengths.
+ */
+static void
+collatz_plugin_call_chained (struct collatz_plugin_call *c)
+{
+	static struct cstr_view const kinds[COLLATZ_PLUGIN_CHAIN_KINDS] = {
+		[0]                          = CSTR_VIEW_INIT("bottom\tc\t"),
+		[COLLATZ_PLUGIN_CHAIN_PLAIN] = CSTR_VIEW_INIT("bottom\t-\t"),
+		[COLLATZ_PLUGIN_CHAIN_INNER] = CSTR_VIEW_INIT("inner\tc\t"),
+		[COLLATZ_PLUGIN_CHAIN_INNER | COLLATZ_PLUGIN_CHAIN_PLAIN] =
+			CSTR_VIEW_INIT("inner\t-\t"),
+	};
+	char line[COLLATZ_PLUGIN_LINE];
+	char *const end = line + sizeof line - 1;
+
+	*end = '\n';
+	for (unsigned kind = 0; kind < COLLATZ_PLUGIN_CHAIN_KINDS; ++kind)
+		for (size_t len = 1; len < c->lengths; ++len) {
+			if (!c->chains[len][kind])
+				continue;
+
+			char *at = end - util_decimal(end, c->chains[len][kind],
+			                              0).len;
+
+			at = collatz_plugin_field(at, len) - kinds[kind].len;
+			memcpy(at, kinds[kind].data, kinds[kind].len);
+			collatz_plugin_call_put(c, at, (size_t)(end + 1 - at));
+		}
 }
 
 /* The phase seek: multiplies the number of @p c once, or starts the output
@@ -874,8 +1166,16 @@ collatz_plugin_call_seek (struct collatz_plugin_call *c)
 		mpn_copyi(c->copy, c->n, c->at.limbs);
 		c->phase = COLLATZ_PLUGIN_MEASURE;
 		break;
+	case COLLATZ_PLUGIN_PROFILE:
+		/* The first number is the largest number so far. */
+		mpn_copyi(c->copy, c->n, c->at.limbs);
+		mpn_copyi(c->peak, c->n, c->at.limbs);
+		c->peak_limbs = c->at.limbs;
+		c->peak_step = c->at.t;
+		[[fallthrough]];
 	default:
 		c->s = collatz_step(c->n, c->at.limbs, !(c->on & A(TRIPLE)));
+		c->start = c->s;
 		c->phase = COLLATZ_PLUGIN_PRINT;
 	}
 	c->from = c->at;
@@ -924,8 +1224,8 @@ collatz_plugin_call_measure (struct collatz_plugin_call *c)
  * the number, or appends the end of the output at the last number. The
  * product is compared with the four properties that collatz_step()
  * computed from the groups of the number before it. Returns 0, EOVERFLOW,
- * ENOTRECOVERABLE if the product differs, or the error of the output of
- * the step, before the number is multiplied.
+ * ENOTRECOVERABLE if the product differs, or the error of the output or
+ * of the counts of the step, before the number is multiplied.
  *
  * One call is one step of the sequence, and no slice ends inside it. Its
  * time is the time of collatz_step() and of the output of the step. For a
@@ -949,6 +1249,12 @@ collatz_plugin_call_print (struct collatz_plugin_call *c)
 			collatz_plugin_call_row(c, c->rows,
 			                        collatz_plugin_call_columns(c));
 			break;
+		case COLLATZ_PLUGIN_PROFILE:
+			collatz_plugin_call_profile(c);
+			break;
+		case COLLATZ_PLUGIN_CHAINS:
+			collatz_plugin_call_chained(c);
+			break;
 		default:
 			break;
 		}
@@ -957,6 +1263,7 @@ collatz_plugin_call_print (struct collatz_plugin_call *c)
 	}
 
 	uint64_t const low = collatz_plugin_call_multiply(c);
+	int e = 0;
 
 	switch (c->action) {
 	case COLLATZ_PLUGIN_TABLE:
@@ -971,17 +1278,20 @@ collatz_plugin_call_print (struct collatz_plugin_call *c)
 	case COLLATZ_PLUGIN_IMAGES:
 		collatz_plugin_call_images(c);
 		break;
+	case COLLATZ_PLUGIN_CHAINS:
+		e = collatz_plugin_call_chains(c);
+		break;
 	default:
 		break;
 	}
-	if (c->out.e)
-		return c->out.e;
+	if (!e)
+		e = c->out.e;
+	if (e)
+		return e;
 	for (unsigned i = 0; i < COLLATZ_TALLIES; ++i)
 		c->total[i] += c->s.tally[i];
 	c->halvings += low;
-
-	int const e = collatz_plugin_call_advance(c, low);
-
+	e = collatz_plugin_call_advance(c, low);
 	if (e)
 		return e;
 
@@ -991,6 +1301,8 @@ collatz_plugin_call_print (struct collatz_plugin_call *c)
 	if (!collatz_step_agrees(&c->s, &next, low))
 		return ENOTRECOVERABLE;
 	c->s = next;
+	if (c->action == COLLATZ_PLUGIN_PROFILE)
+		collatz_plugin_call_compare(c);
 	return 0;
 }
 
@@ -1102,6 +1414,105 @@ collatz_plugin_drop (struct mcp_slot *slot)
 	*own = nullptr;
 }
 
+/* The schema of each argument, as JSON. Each text is a string literal of
+ * its own: the translation limits of C require a compiler to accept a
+ * literal of 4095 bytes and no more, and -Wpedantic warns of a longer one.
+ */
+static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
+	[COLLATZ_PLUGIN_ARG_ACTION] =
+		"{\"type\":\"string\",\"enum\":["
+		XL_JOIN(",", ",", COLLATZ_PLUGIN_ACTION_LIST(XL_JSON)) "],"
+		"\"description\":\"sums: a name and a number on a line: steps, "
+		"halvings, then the sums over the numbers of the steps: bits, "
+		"ones, groups, lone (groups of one bit), free, touch, carry "
+		"(gaps by event) and relay. table: a line for each step, with "
+		"tabs: step, then bits, ones, groups, lone, free, touch, carry "
+		"and relay of the number of the step, then the halvings of the "
+		"step. groups: a line for each group of the number of each "
+		"step, with tabs: step, position of the lowest bit, length, c "
+		"if a carry enters the group, else -, gap above the group, "
+		"event at the gap, or - at the top group. rows: the number of "
+		"each step in binary, then the number after the last step. The "
+		"highest 0 bit of a gap is t for a touch and c for a carry. "
+		"images: for each step the row of the number, two rows with "
+		"the images of the groups (groups 0, 2, 4 in the first row; "
+		"groups 1, 3, 5 and the + 1 in the second), the product, and "
+		"an empty line. Then the number after the last step. number: "
+		"the number of step first, in hexadecimal. profile: a name and "
+		"a value on a line: low (the 0 bits removed from n), first, "
+		"steps, stop (one if the number after the last step is 1, else "
+		"steps), halvings, the sum of each count from bits to extra "
+		"(see columns), start_bits, start_ones, start_groups (the number of step "
+		"first), end_bits, end_ones, end_groups (the number after the "
+		"last step), peak_bits and peak_step (the largest number of "
+		"the output, and its step), descent (the first step whose "
+		"number is less than the number of step first, or -). chains: "
+		"a line for each kind and length of a chain in the numbers of "
+		"the steps, with tabs: bottom or inner, c if a carry enters "
+		"the chain, else -, length, count. A chain is groups of one "
+		"bit in a row with a gap of one 0 bit between two, and its "
+		"length is the number of the groups. A bottom chain starts at "
+		"bit 0.\"}",
+	[COLLATZ_PLUGIN_ARG_N] =
+		"{\"type\":[\"integer\",\"string\"],"
+		"\"description\":\"The number, from 1: a JSON integer of at "
+		"most 18446744073709551614, or a string of a number of up to "
+		"65536 bits without a sign: hexadecimal after 0x, binary after "
+		"0b, octal after 0, else decimal. The 0 bits at the low end of "
+		"n are removed before step 0. sums adds the count of the "
+		"removed bits to halvings if first is 0.\"}",
+	[COLLATZ_PLUGIN_ARG_BITS] =
+		"{\"type\":\"integer\",\"minimum\":1,"
+		"\"maximum\":65536,"
+		"\"description\":\"In place of n: the length in bits of a "
+		"pseudorandom odd number. The same bits, seed and runs are the "
+		"same number in every call.\"}",
+	[COLLATZ_PLUGIN_ARG_SEED] =
+		"{\"type\":\"integer\",\"minimum\":0,\"default\":0,"
+		"\"description\":\"With bits: another seed is another "
+		"number.\"}",
+	[COLLATZ_PLUGIN_ARG_RUNS] =
+		"{\"type\":\"boolean\",\"default\":false,"
+		"\"description\":\"With bits: true makes a number of long runs "
+		"of equal bits.\"}",
+	[COLLATZ_PLUGIN_ARG_TRIPLE] =
+		"{\"type\":\"boolean\",\"default\":false,"
+		"\"description\":\"true: a step multiplies by 3 and adds "
+		"nothing. The sequence never ends then, and the default of "
+		"steps is 1.\"}",
+	[COLLATZ_PLUGIN_ARG_FIRST] =
+		"{\"type\":\"integer\",\"minimum\":0,\"default\":0,"
+		"\"description\":\"The first step of the output. The steps "
+		"before first are computed and not printed. If the sequence "
+		"ends before first, the output starts at the number 1.\"}",
+	[COLLATZ_PLUGIN_ARG_STEPS] =
+		"{\"type\":\"integer\",\"minimum\":1,"
+		"\"description\":\"The most steps of the output. The default "
+		"is every step to the end of the sequence.\"}",
+	[COLLATZ_PLUGIN_ARG_ABS] =
+		"{\"type\":\"boolean\",\"default\":false,"
+		"\"description\":\"For rows and images: false puts the lowest "
+		"bit of every number in the last column, and true leaves every "
+		"bit in the same column after the halvings of a step. For "
+		"groups: true adds the halvings of all earlier steps to each "
+		"position.\"}",
+	[COLLATZ_PLUGIN_ARG_COLUMNS] =
+		"{\"type\":\"array\",\"minItems\":1,"
+		"\"maxItems\":16,\"items\":{\"type\":\"string\",\"enum\":["
+		XL_JOIN(",", ",", COLLATZ_PLUGIN_COLUMN_LIST(XL_JSON)) "]},"
+		"\"description\":\"For table: the columns of a line, in this "
+		"order. The default is step, the counts from bits to relay, "
+		"and halvings. lone0: groups of one bit that no carry enters. "
+		"middle: groups of 3 or more bits, and groups of 2 bits that a "
+		"carry enters. extra: the extra width of the top group. The "
+		"next number is bits + extra - halvings bits long, with ones + "
+		"lone0 - carry 1 bits in groups + middle + free - lone0 - "
+		"carry groups, and 1 more group with triple.\"}",
+	[COLLATZ_PLUGIN_ARG_OFFSET] =
+		"{\"type\":\"integer\",\"minimum\":0,"
+		"\"description\":\"" TOOL_OFFSET_ABOUT "\"}",
+};
+
 /* Returns the definition of collatz as a new reference, or nullptr if
  * json-c cannot allocate memory. Its _meta.askai.takes lists the arguments
  * that a call of each action can contain, for the completion of clients: a
@@ -1148,68 +1559,17 @@ collatz_plugin_definition (void const *service)
 		"\"annotations\":{\"readOnlyHint\":true,"
 		"\"openWorldHint\":false}}");
 
-	/* The schema is a string literal of its own. The translation limits of
-	 * C require a compiler to accept a literal of 4095 bytes and no more,
-	 * and -Wpedantic warns of a longer one. */
-	def = jb_set_or_free(def, "inputSchema", json_tokener_parse(
-		"{\"type\":\"object\",\"properties\":{"
-		"\"action\":{\"type\":\"string\",\"enum\":["
-		XL_JOIN(",", ",", COLLATZ_PLUGIN_ACTION_LIST(XL_JSON)) "],"
-		"\"description\":\"sums: a name and a number on a line: steps, "
-		"halvings, then the sums over the numbers of the steps: bits, "
-		"ones, groups, lone (groups of one bit), free, touch, carry "
-		"(gaps by event) and relay. table: a line for each step, with "
-		"tabs: step, then bits, ones, groups, lone, free, touch, carry "
-		"and relay of the number of the step, then the halvings of the "
-		"step. groups: a line for each group of the number of each "
-		"step, with tabs: step, position of the lowest bit, length, c "
-		"if a carry enters the group, else -, gap above the group, "
-		"event at the gap, or - at the top group. rows: the number of "
-		"each step in binary, then the number after the last step. The "
-		"highest 0 bit of a gap is t for a touch and c for a carry. "
-		"images: for each step the row of the number, two rows with "
-		"the images of the groups (groups 0, 2, 4 in the first row; "
-		"groups 1, 3, 5 and the + 1 in the second), the product, and "
-		"an empty line. Then the number after the last step. number: "
-		"the number of step first, in hexadecimal.\"},"
-		"\"n\":{\"type\":[\"integer\",\"string\"],"
-		"\"description\":\"The number, from 1: a JSON integer of at "
-		"most 18446744073709551614, or a string of a number of up to "
-		"65536 bits without a sign: hexadecimal after 0x, binary after "
-		"0b, octal after 0, else decimal. The 0 bits at the low end of "
-		"n are removed before step 0. sums adds the count of the "
-		"removed bits to halvings if first is 0.\"},"
-		"\"bits\":{\"type\":\"integer\",\"minimum\":1,"
-		"\"maximum\":65536,"
-		"\"description\":\"In place of n: the length in bits of a "
-		"pseudorandom odd number. The same bits, seed and runs are the "
-		"same number in every call.\"},"
-		"\"seed\":{\"type\":\"integer\",\"minimum\":0,\"default\":0,"
-		"\"description\":\"With bits: another seed is another "
-		"number.\"},"
-		"\"runs\":{\"type\":\"boolean\",\"default\":false,"
-		"\"description\":\"With bits: true makes a number of long runs "
-		"of equal bits.\"},"
-		"\"triple\":{\"type\":\"boolean\",\"default\":false,"
-		"\"description\":\"true: a step multiplies by 3 and adds "
-		"nothing. The sequence never ends then, and the default of "
-		"steps is 1.\"},"
-		"\"first\":{\"type\":\"integer\",\"minimum\":0,\"default\":0,"
-		"\"description\":\"The first step of the output. The steps "
-		"before first are computed and not printed. If the sequence "
-		"ends before first, the output starts at the number 1.\"},"
-		"\"steps\":{\"type\":\"integer\",\"minimum\":1,"
-		"\"description\":\"The most steps of the output. The default "
-		"is every step to the end of the sequence.\"},"
-		"\"abs\":{\"type\":\"boolean\",\"default\":false,"
-		"\"description\":\"For rows and images: false puts the lowest "
-		"bit of every number in the last column, and true leaves every "
-		"bit in the same column after the halvings of a step. For "
-		"groups: true adds the halvings of all earlier steps to each "
-		"position.\"},"
-		"\"offset\":{\"type\":\"integer\",\"minimum\":0,"
-		"\"description\":\"" TOOL_OFFSET_ABOUT "\"}},"
-		"\"required\":[\"action\"],\"additionalProperties\":false}"));
+	struct json_object *properties = json_object_new_object();
+
+	for (size_t i = 0; i < COLLATZ_PLUGIN_ARGS; ++i)
+		properties = jb_set_or_free(
+			properties, collatz_plugin_arg_names[i].data,
+			json_tokener_parse(collatz_plugin_schemas[i]));
+	def = jb_set_or_free(def, "inputSchema", jb_set_or_free(
+		json_tokener_parse("{\"type\":\"object\","
+		                   "\"required\":[\"action\"],"
+		                   "\"additionalProperties\":false}"),
+		"properties", properties));
 
 	struct json_object *meta =
 		jb_set_or_free(json_object_new_object(), "takes", takes);
@@ -1217,6 +1577,32 @@ collatz_plugin_definition (void const *service)
 	return jb_set_or_free(def, "_meta",
 	                      jb_set_or_free(json_object_new_object(), "askai",
 	                                     meta));
+}
+
+/* Reads the argument columns of table into @p columns, whose
+ * COLLATZ_PLUGIN_COLUMNS entries are COLLATZ_PLUGIN_COLUMN_NONE: @p val is
+ * an array of 1 to COLLATZ_PLUGIN_COLUMNS names of
+ * collatz_plugin_column_names. Returns 0, or EINVAL.
+ */
+static int
+collatz_plugin_columns (struct json_object *val,
+                        uint8_t            *columns)
+{
+	size_t const n = jb_len(val);
+
+	if (!n || n > COLLATZ_PLUGIN_COLUMNS)
+		return EINVAL;
+	for (size_t i = 0; i < n; ++i) {
+		size_t const column =
+			cstr_view_index(collatz_plugin_column_names,
+			                array_size(collatz_plugin_column_names),
+			                jb_view(jb_at(val, i)));
+
+		if (column == array_size(collatz_plugin_column_names))
+			return EINVAL;
+		columns[i] = (uint8_t)column;
+	}
+	return 0;
 }
 
 /* Starts a call of collatz in @p slot with the arguments @p args: checks
@@ -1342,6 +1728,29 @@ collatz_plugin_start (struct mcp_slot    *slot,
 		               COLLATZ_PLUGIN_BITS);
 		return;
 	}
+
+	/* The columns of a line of table: those of the argument columns, or
+	 * the step, the counts of the program collatz.c and the halvings. */
+	uint8_t columns[COLLATZ_PLUGIN_COLUMNS];
+
+	memset(columns, COLLATZ_PLUGIN_COLUMN_NONE, sizeof columns);
+	if (!(seen & A(COLUMNS))) {
+		columns[0] = COLLATZ_PLUGIN_COLUMN_STEP;
+		for (unsigned i = 0; i < COLLATZ_PLUGIN_COUNTS; ++i)
+			columns[1 + i] =
+				(uint8_t)(COLLATZ_PLUGIN_COLUMN_TALLY + i);
+		columns[1 + COLLATZ_PLUGIN_COUNTS] =
+			COLLATZ_PLUGIN_COLUMN_HALVINGS;
+	} else if (collatz_plugin_columns(of[COLLATZ_PLUGIN_ARG_COLUMNS],
+	                                  columns)) {
+		static struct cstr_view const names = CSTR_VIEW_INIT(
+			"The columns argument must be an array of 1 to 16 of: "
+			XL_JOIN(", ", ", ", COLLATZ_PLUGIN_COLUMN_LIST(XL_TEXT))
+			".");
+
+		mcp_slot_tell(slot, names, TOOL_FAILED);
+		return;
+	}
 	if (mcp_slot_offset(slot, args))
 		return;
 
@@ -1350,7 +1759,7 @@ collatz_plugin_start (struct mcp_slot    *slot,
 	struct collatz_plugin_call *c = !own ? nullptr :
 		collatz_plugin_call_create(slot,
 		                           (enum collatz_plugin_action)action,
-		                           on, first, end, &e);
+		                           on, first, end, columns, &e);
 
 	if (!c) {
 		mcp_slot_fail(slot, e);
