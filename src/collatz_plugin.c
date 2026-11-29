@@ -115,6 +115,9 @@ enum {
 	COLLATZ_PLUGIN_LIMBS   = COLLATZ_PLUGIN_LONGEST / GMP_NUMB_BITS + 1,
 	/* decimal digits of a number of COLLATZ_PLUGIN_BITS bits, at most */
 	COLLATZ_PLUGIN_DIGITS  = 19729,
+	/* bytes of the text of the argument n or low, at most: the digits
+	 * of the longest number in binary with a space after each */
+	COLLATZ_PLUGIN_TEXT    = 2 * COLLATZ_PLUGIN_BITS,
 	/* the most decimal digits whose value is always less than 2^64 */
 	COLLATZ_PLUGIN_CHUNK   = 19,
 	/* bytes of a line of table or groups, at most */
@@ -129,6 +132,10 @@ enum {
 	/* columns of a row, at most: the four rows of a step of images are
 	 * less than half of the bytes that a step of the loop can copy */
 	COLLATZ_PLUGIN_WIDTH   = LOOP_STEP_COPY / 8 - 2,
+	/* the first leaf of the output of cylinders, at most: the call
+	 * passes the leaves before it one by one, a thousand million of
+	 * them in about 20 seconds */
+	COLLATZ_PLUGIN_PASSED  = 1000000000,
 	/* limbs of a number of the levels of a tree, at most: the bits of
 	 * the modulus of a class, and three limbs (collatz_word.c) */
 	COLLATZ_PLUGIN_WIDE    = COLLATZ_WORD_BITS / GMP_NUMB_BITS + 3,
@@ -141,7 +148,8 @@ enum {
 static_assert(COLLATZ_PLUGIN_BITS == 65536 && COLLATZ_PLUGIN_LONGEST == 131072,
               "the digits of 2^65536 - 1, and the texts of the tool");
 static_assert(JB_UINT_MAX == UINT64_C(18446744073709551614)
-              && COLLATZ_PLUGIN_COLUMNS == 16, "the texts of the tool");
+              && COLLATZ_PLUGIN_COLUMNS == 16 && COLLATZ_PLUGIN_TEXT == 131072,
+              "the texts of the tool");
 static_assert(COLLATZ_PLUGIN_COLUMNS * (UTIL_DECIMAL + 1)
               <= COLLATZ_PLUGIN_LINE, "a line of table");
 static_assert(COLLATZ_PLUGIN_LIMBS - COLLATZ_WORD_LIMBS >= 0
@@ -286,6 +294,10 @@ collatz_plugin_field (char     *end,
  * to COLLATZ_PLUGIN_BITS + 1. Returns 0, EINVAL if @p unit is empty or
  * contains a byte that is no binary digit, or ERANGE if a 1 bit is above
  * the COLLATZ_PLUGIN_BITS lowest bits.
+ *
+ * The work is a step for each byte of @p unit, and for a unit with a
+ * 1 bit a step for each bit up to the limit and for the bits of one copy
+ * more: the first 1 bit above the limit ends the loop.
  */
 static int
 collatz_plugin_parse_copies (struct cstr_view  unit,
@@ -305,22 +317,26 @@ collatz_plugin_parse_copies (struct cstr_view  unit,
 			ones = true;
 	}
 
-	/* count is at most MOST + 1, so the product is exact. */
-	uint64_t const len = count * unit.len;
-
 	if (!ones) {
+		/* count is under 2^20 and a unit is at most
+		 * COLLATZ_PLUGIN_TEXT bytes, so the product is exact. */
+		uint64_t const len = count * unit.len;
 		uint64_t const room = MOST + 1 - *pos;
 
 		*pos += len < room ? len : room;
 		return 0;
 	}
-	if (*pos > MOST || len > MOST - *pos)
-		return ERANGE;
 	while (count--)
-		for (size_t k = unit.len; k--; ++*pos)
-			if (unit.data[k] == '1')
+		for (size_t k = unit.len; k--; ) {
+			if (unit.data[k] == '1') {
+				if (*pos >= MOST)
+					return ERANGE;
 				n[*pos / GMP_NUMB_BITS] |=
 					(mp_limb_t)1 << *pos % GMP_NUMB_BITS;
+			}
+			if (*pos <= MOST)
+				++*pos;
+		}
 	return 0;
 }
 
@@ -328,7 +344,8 @@ collatz_plugin_parse_copies (struct cstr_view  unit,
  * which are zero. The notation is items, the highest bits first, and
  * spaces can be between two items. An item is a binary digit, or binary
  * digits in parentheses. A ^ and a decimal count after an item is that
- * many copies of the item: 1^3 0 (10)^2 is the bits 11101010. Stores the
+ * many copies of the item: 1^3 0 (10)^2 is the bits 11101010. The count
+ * is every decimal digit after the ^, so 1^21 is 21 copies. Stores the
  * number of bits of the notation in @p *bits, with the 0 bits at its high
  * end, or COLLATZ_PLUGIN_BITS + 1 for a longer notation. Returns the
  * number of limbs, which is 0 for the number 0. Stores 0 in @p *e, EINVAL
@@ -336,8 +353,9 @@ collatz_plugin_parse_copies (struct cstr_view  unit,
  * COLLATZ_PLUGIN_BITS lowest bits.
  *
  * The text is read from its end, where the lowest bits are. The work is
- * one pass over the text, and a step for each bit of an item with a 1
- * bit.
+ * two passes over the text at most, and the work of
+ * collatz_plugin_parse_copies() for each item. The caller limits the
+ * text to COLLATZ_PLUGIN_TEXT bytes.
  */
 static mp_size_t
 collatz_plugin_parse_binary (struct cstr_view  text,
@@ -359,8 +377,7 @@ collatz_plugin_parse_binary (struct cstr_view  text,
 		}
 
 		/* The decimal digits at the end of the bytes are a count if
-		 * a ^ is before them. If not, they are binary digits, each
-		 * an item. */
+		 * a ^ is before them. If not, they are binary digits. */
 		size_t from = i;
 		uint64_t count = 1;
 
@@ -376,9 +393,19 @@ collatz_plugin_parse_binary (struct cstr_view  text,
 			if (!count || !i)
 				return 0;
 
-			/* The item before the ^ is one digit, or the
-			 * digits in parentheses that end here. */
-			from = text.data[i - 1] == ')' ? i : i - 1;
+			/* The item before the ^ is the digits in parentheses
+			 * that end here, or one digit. The last digit of a
+			 * count is no item: 1^21^3 is no notation. */
+			from = i;
+			if (text.data[i - 1] != ')') {
+				size_t digits = --from;
+
+				while (digits && isdigit((unsigned char)
+				                         text.data[digits - 1]))
+					--digits;
+				if (digits && text.data[digits - 1] == '^')
+					return 0;
+			}
 		}
 
 		size_t to = i;
@@ -526,8 +553,9 @@ collatz_plugin_parse_decimal (struct cstr_view  text,
  * 0x, the binary notation of collatz_plugin_parse_binary() after 0b, octal
  * after 0, and else decimal. Returns the number of limbs. Stores 0 in
  * @p *e, EINVAL if @p text is not one such number from its start to its
- * end or the number is 0, or ERANGE for a number of more than
- * COLLATZ_PLUGIN_BITS bits.
+ * end or the number is 0, ERANGE for a number of more than
+ * COLLATZ_PLUGIN_BITS bits, or ENAMETOOLONG for a text of more than
+ * COLLATZ_PLUGIN_TEXT bytes, which is not read.
  */
 static mp_size_t
 collatz_plugin_parse (struct cstr_view  text,
@@ -537,6 +565,9 @@ collatz_plugin_parse (struct cstr_view  text,
 	unsigned base = 10;
 	size_t prefix = 0;
 
+	*e = ENAMETOOLONG;
+	if (text.len > COLLATZ_PLUGIN_TEXT)
+		return 0;
 	while (text.len && isspace((unsigned char)*text.data))
 		text = cstr_view_slice(text, 1, SIZE_MAX);
 	switch (text.len > 1 && *text.data == '0' ? text.data[1] | 0x20 : 0) {
@@ -825,8 +856,8 @@ collatz_plugin_call_put (struct collatz_plugin_call *c,
  * added. @p low is a string of the binary notation of
  * collatz_plugin_parse_binary() after 0b, and the 0 bits at its high end
  * are bits of its length. Returns 0, EILSEQ if @p low is no such string,
- * or E2BIG if the number is longer than COLLATZ_PLUGIN_BITS bits with
- * @p low.
+ * E2BIG if the number is longer than COLLATZ_PLUGIN_BITS bits with
+ * @p low, or ENAMETOOLONG if @p low is over COLLATZ_PLUGIN_TEXT bytes.
  */
 static int
 collatz_plugin_call_below (struct collatz_plugin_call *c,
@@ -836,6 +867,8 @@ collatz_plugin_call_below (struct collatz_plugin_call *c,
 	uint64_t bits = 0;
 	int e = EINVAL;
 
+	if (text.len > COLLATZ_PLUGIN_TEXT)
+		return ENAMETOOLONG;
 	if (text.len < 2 || text.data[0] != '0' || (text.data[1] | 0x20) != 'b')
 		return EILSEQ;
 
@@ -864,7 +897,8 @@ collatz_plugin_call_below (struct collatz_plugin_call *c,
 		mpn_copyd(c->n + skip, c->n, c->at.limbs);
 	}
 	c->at.limbs += skip;
-	mpn_zero(c->n, skip);
+	if (skip)
+		mpn_zero(c->n, skip);
 	for (mp_size_t i = 0; i < limbs; ++i)
 		c->n[i] |= c->m[i];
 	return 0;
@@ -877,7 +911,8 @@ collatz_plugin_call_below (struct collatz_plugin_call *c,
  * 0 bits at the low end of the number are removed, and c->low is their
  * count. Returns 0, EINVAL if @p n is no number from 1 or a JSON integer
  * over JB_UINT_MAX, ERANGE if @p n is longer than COLLATZ_PLUGIN_BITS
- * bits, or the error of @p low.
+ * bits, ENAMETOOLONG if the text of @p n is over COLLATZ_PLUGIN_TEXT
+ * bytes, or the error of @p low.
  */
 static int
 collatz_plugin_call_read (struct collatz_plugin_call *c,
@@ -1278,9 +1313,11 @@ collatz_plugin_call_leaf (struct collatz_plugin_call *c)
  * output.
  *
  * The time of a leaf with its line is under 1 us for a word of 20 steps,
- * 3 us for 100 steps and 0.1 ms for COLLATZ_WORD_STEPS steps. A leaf
- * before the first leaf of the output is not computed, and is passed in
- * 21 ns (Ryzen 9 5950X, clang 23 with -O3).
+ * 3 us for 100 steps, and from 0.1 ms to 0.3 ms for the longest words:
+ * the most for a word of over 2000 steps and over 4000 halvings, whose
+ * class is compared with the numbers 2000 steps later. A leaf before the
+ * first leaf of the output is not computed, and is passed in 21 ns (Ryzen
+ * 9 5950X, clang 23 with -O3).
  */
 static int
 collatz_plugin_call_leaves (struct collatz_plugin_call *c)
@@ -1425,8 +1462,9 @@ collatz_plugin_call_levels (struct collatz_plugin_call *c)
 
 /* Stores the tree of the word @p word in the call @p c of cylinders or of
  * levels, and for levels the levels of the tree: @p word is an array of
- * the halvings of each step, or nullptr for the empty word, each @p repeat
- * times in a row, with words of up to @p depth steps more. Returns 0,
+ * the halvings of each step, or nullptr for the empty word. The word of
+ * the tree is @p word written @p repeat times in a row, and the tree is
+ * words of up to @p depth steps more. Returns 0,
  * ENOMEM, EDOM if @p word is no array of whole numbers from 1 to
  * COLLATZ_WORD_BITS - 1, or EOVERFLOW if the word is over
  * COLLATZ_WORD_STEPS - @p depth steps or over COLLATZ_WORD_BITS - 1
@@ -2045,13 +2083,13 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"of the tree of word, with tabs: open or down, steps K, bits "
 		"B, word, class, b, d, exceptions. class is B binary digits: "
 		"the sequence of every odd number n whose lowest B bits are "
-		"the class starts with the K steps of word, where + after the "
-		"last halvings is that many or more. For those n, 2^A T^K(n) = "
-		"3^K n + b, with T^K(n) the number after the K steps and A the "
-		"halvings of the word, and d = 2^A - 3^K. b and d are "
-		"hexadecimal. down: d > 0, and T^K(n) < n for every such n but "
-		"the exceptions (hexadecimal, = after a number with T^K(n) = "
-		"n, - for none). open: d <= 0, and T^K(n) > n. The leaves of "
+		"the class starts with the K steps of that word, where + after "
+		"the last halvings is that many or more. For those n, 2^A "
+		"T^K(n) = 3^K n + b, with T^K(n) the number after the K steps "
+		"and A the halvings of the word, and d = 2^A - 3^K. b and d "
+		"are hexadecimal. down: d > 0, and T^K(n) < n for every such n "
+		"but the exceptions (hexadecimal, = after a number with T^K(n) "
+		"= n, - for none). open: d <= 0, and T^K(n) > n. The leaves of "
 		"an open word with depth left are the leaves of the words with "
 		"one more step, and those of them with d > 0 are one leaf with "
 		"+. levels: a line for each number of steps K after the steps "
@@ -2115,7 +2153,8 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"\"description\":\"The first step of the output. The steps "
 		"before first are computed and not printed. If the sequence "
 		"ends before first, the output starts at the number 1. For "
-		"cylinders and levels: the first line of the output.\"}",
+		"cylinders and levels: the first line of the output, at most "
+		"1000000000 for cylinders.\"}",
 	[COLLATZ_PLUGIN_ARG_STEPS] =
 		"{\"type\":\"integer\",\"minimum\":1,"
 		"\"description\":\"The most steps of the output. The default "
@@ -2357,6 +2396,14 @@ collatz_plugin_start (struct mcp_slot    *slot,
 		return;
 	}
 
+	if (action == COLLATZ_PLUGIN_CYLINDERS
+	    && first > COLLATZ_PLUGIN_PASSED) {
+		mcp_slot_tell(slot, CSTR_VIEW(
+			"first is at most 1000000000 for cylinders."),
+		              TOOL_FAILED);
+		return;
+	}
+
 	/* The step after the last step of the output, at most UINT64_MAX. */
 	uint64_t const end = most > UINT64_MAX - first ? UINT64_MAX
 	                                               : first + most;
@@ -2462,6 +2509,10 @@ collatz_plugin_start (struct mcp_slot    *slot,
 		case E2BIG:
 			text = CSTR_VIEW("The number is over 65536 bits with "
 			                 "the bits of low below it.");
+			break;
+		case ENAMETOOLONG:
+			text = CSTR_VIEW("The text of n and the text of low "
+			                 "are at most 131072 bytes each.");
 			break;
 		case EDOM:
 			text = CSTR_VIEW("The word argument must be an array "

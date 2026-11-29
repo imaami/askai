@@ -2418,12 +2418,14 @@ With `runs:true`, the number is long runs of 1 bits and of 0 bits in turn.
 
 After `0b`, the binary digits can be items with spaces between them: `1^5`
 is 5 copies of the digit, and `(10)^5` is 5 copies of the digits in the
-parentheses. `0b1^3 0 (10)^2` is `0b11101010`. `low` is binary digits after
-`0b`, in the same notation, that are put below the number of `n` or of
-`bits`: that number is shifted left by the count of the digits of `low`, and
-the digits are added. The 0 digits at the high end of `low` count, so `n:27,
-low:"0b0001"` is 433. With `low`, a pseudorandom number or a pattern is the
-high part of a number whose low bits are fixed.
+parentheses. `0b1^3 0 (10)^2` is `0b11101010`. The count is every decimal
+digit after the `^`. `low` is binary digits after `0b`, in the same
+notation, that are put below the number of `n` or of `bits`: that number is
+shifted left by the count of the digits of `low`, and the digits are added.
+The 0 digits at the high end of `low` count, so `n:27, low:"0b0001"` is 433.
+With `low`, a pseudorandom number or a pattern is the high part of a number
+whose low bits are fixed. The text of `n` and the text of `low` are at most
+131072 bytes each.
 
 The output of an action is its result alone, as the output of a calculator:
 
@@ -2597,9 +2599,10 @@ leaves of the output. A word is at most 2048 steps with `repeat` and
 `repeat`. The class of a leaf is a number for the other actions: as `n`, or
 as `low` below a pseudorandom number or below a pattern of binary digits.
 The sequence of each such number starts with the word. A leaf of a word of
-20 steps is computed in under a microsecond, and a leaf of a word of 2048
-steps in 0.1 milliseconds. A leaf before `first` is not computed: the tool
-passes 5 million such leaves in 0.1 seconds.
+20 steps is computed in under a microsecond, and a leaf of one of the
+longest words in 0.1 to 0.3 milliseconds. A leaf before `first` is not
+computed: the tool passes 5 million such leaves in 0.1 seconds, and `first`
+is at most 1000000000.
 
 `levels` counts the open words of a tree without listing them. It prints a
 line for each number of steps K, from one more than the steps of `word` to

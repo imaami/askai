@@ -42,13 +42,14 @@
  *
  * A level of a tree is its open words of one number of steps. The share
  * of a class modulo 2^(A+1) among the odd numbers is 2^-A, and the share
- * of a level is the sum over its words. Those are the numbers n of the
- * class of the first word with T^k(n) >= n for every k from the steps of
- * the first word to the steps of the level.
+ * of a level is the sum over its words. For a number n of those words,
+ * T^k(n) > n for every k from one more than the steps of the first word
+ * to the steps of the level. Every other number of the class of the first
+ * word is in the class of a leaf with d > 0 of as many steps or fewer.
  *
  * A number is limbs of libgmp, as in collatz.h. Only
- * collatz_word_levels_create() allocates memory, and no function changes
- * errno.
+ * collatz_word_levels_create() allocates memory, and no function of the
+ * module assigns to errno.
  */
 #ifndef ASKAI_SRC_COLLATZ_WORD_H_
 #define ASKAI_SRC_COLLATZ_WORD_H_
@@ -171,10 +172,10 @@ struct collatz_word_tree {
 };
 
 /**
- * Initializes @p dest as the tree of the word of the @p steps halvings at
- * @p halvings, each written @p repeat times in a row, with words of up to
- * @p depth steps more. Returns 0, or ERANGE if a step is 0 halvings, or
- * the word is over COLLATZ_WORD_STEPS - @p depth steps or over
+ * Initializes @p dest as the tree of a word, with words of up to @p depth
+ * steps more: the word is the @p steps halvings at @p halvings, written
+ * @p repeat times in a row. Returns 0, or ERANGE if a step is 0 halvings,
+ * or the word is over COLLATZ_WORD_STEPS - @p depth steps or over
  * COLLATZ_WORD_BITS - 1 halvings.
  */
 extern int

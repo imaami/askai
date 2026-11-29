@@ -85,9 +85,11 @@ collatz_word_class (struct collatz_word const *w,
 	mp_size_t limbs = (bits + GMP_NUMB_BITS - 1) / GMP_NUMB_BITS;
 	mp_size_t const of_b = w->b_limbs < limbs ? w->b_limbs : limbs;
 
-	/* r = -b, and + 2^A for the class of the word itself. */
+	/* r = -b, and + 2^A for the class of the word itself. b is no
+	 * limbs for the empty word. */
 	mpn_zero(r, limbs);
-	mpn_copyi(r, w->b, of_b);
+	if (of_b)
+		mpn_copyi(r, w->b, of_b);
 	(void)mpn_neg(r, r, limbs);
 	if (!tail) {
 		mp_size_t const at = w->halvings / GMP_NUMB_BITS;

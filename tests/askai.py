@@ -21038,15 +21038,21 @@ def collatz_binary(text):
     0b (collatz_plugin_parse_binary(), src/collatz_plugin.c), or None if
     @p text is no such notation: items, with spaces between two items or
     none, each a binary digit or binary digits in parentheses, and after an
-    item ^ and a decimal count from 1 for that many copies of it."""
-    item = r"(?:[01]|\([01]+\))(?:\^[0-9]+)?"
-    if not re.fullmatch(f"{item}(?: *{item})*", text):
+    item ^ and a decimal count from 1 for that many copies of it. The count
+    is every decimal digit after the ^. The text is read from its start,
+    an item at a time."""
+    item = re.compile(r"([01]|\([01]+\))(?:\^([0-9]+))?")
+    if not text or text[0] == " " or text[-1] == " ":
         return None
-    digits = ""
-    for unit, count in re.findall(r"([01]|\([01]+\))(?:\^([0-9]+))?", text):
-        if count and not int(count):
+    digits, at = "", 0
+    while at < len(text):
+        found = item.match(text, at)
+        if not found or found.group(2) is not None and not int(found.group(2)):
             return None
-        digits += unit.strip("()") * int(count or 1)
+        digits += found.group(1).strip("()") * int(found.group(2) or 1)
+        at = found.end()
+        while at < len(text) and text[at] == " ":
+            at += 1
     return digits
 
 
@@ -21342,20 +21348,25 @@ def check_collatz(binary, up, collatz):
 
             # The binary notation: a digit or digits in parentheses, ^ and a
             # count after either for that many copies, and spaces between
-            # two items.
+            # two items. The count is every digit after the ^, so the last
+            # eight texts are no notations. A number is at most 65536 bits
+            # from its highest 1 bit down, with any 0 digits before it.
             assert ok(ai, action="number", n="0b1^3 0 (10)^2 1") == f"{0b111010101:#x}\n"
             for text in ("1", "0001", "1^1", "1^3", "11^2", "1^21", "1^2 1", "0^5 1", "(1)^7",
                          "(10)^3", "(110)^50 0001101", "1 0^3 (01)^2  11", "1(0)1", "(1)(0)^2(1)",
                          "1^64", "1^65", "(10)^32 1^64 0^63 1", "1 0^127 1", "0^70000 1",
-                         "1^65536", "1 0^65535",
-                         "(10)^32768", "(1^3)"):
+                         "1^65536", "1 0^65535", "(10)^32768", "0" + "1" * 65536,
+                         "0" * 65536 + "1", "(01)1^65535", "(0)^9 (01)^32768",
+                         "0 1^65536", "00(011)^21845 1", "1^2 1", "1^21", "(10)^2 0^3",
+                         "(1^3)", "1^21^3", "(1111)^30^1", "11^211^2", "1^2^3", "(10)^3^2",
+                         "1^02", "1^00"):
                 digits = collatz_binary(text)
                 if digits is None:
-                    assert text == "(1^3)" and \
-                        refused(ai, action="number", n="0b" + text) == no_number, text
+                    assert refused(ai, action="number", n="0b" + text) == no_number, text
                 else:
                     assert ok(ai, action="number", n="0b" + text) == \
                         f"{int(digits, 2) >> digits[::-1].index('1'):#x}\n", text
+            assert collatz_binary("1^21") == "1" * 21 and collatz_binary("1^02") == "11"
             # 0 bits above the highest 1 bit are no bits of the number.
             assert ok(ai, action="number", n="0b0 (0)^99999999999999999999 1") == "0x1\n"
             # The bits of low are put below the number: the 0 bits at the high
@@ -21469,6 +21480,10 @@ def check_collatz(binary, up, collatz):
                 re.fullmatch(r"[0-9]+[13579]/2\^[0-9]+", last[2]) and \
                 re.fullmatch(r"[1-9]\.[0-9]{11}e-[0-9]+\n", last[3]), last
             assert ok(ai, action="levels", word=[4095], depth=1) == "2\t0\t0\t0\n"
+            # cylinders passes the leaves before first one by one, so first
+            # is at most 10^9. levels computes every level before first.
+            assert ok(ai, action="cylinders", depth=3, first=10 ** 9) == "" and \
+                ok(ai, action="levels", depth=3, first=10 ** 18) == ""
 
             # Each action against the model, for numbers of one limb and of
             # several, with groups and gaps across the ends of the limbs, with
@@ -21689,6 +21704,10 @@ def check_collatz(binary, up, collatz):
                 collatz_cylinders([1, 2, 3], 682)
             no_low = ("The low argument must be a string of binary digits after 0b, in the "
                       "notation of n.")
+            text_long = "The text of n and the text of low are at most 131072 bytes each."
+            # A text of 131072 bytes is read: the number 27 after 0 digits.
+            assert ok(ai, action="number", n="0x" + "0" * 131068 + "1b") == "0x1b\n" and \
+                ok(ai, action="number", n="0b" + "0 " * 65534 + "11") == "0x3\n"
             low_long = "The number is over 65536 bits with the bits of low below it."
             limits = ("first must be a whole number from 0, and steps a whole number from 1, "
                       "each at most 18446744073709551614.")
@@ -21753,6 +21772,17 @@ def check_collatz(binary, up, collatz):
                     ({"action": "sums", "n": "0b1^-2"}, no_number),
                     ({"action": "sums", "n": "0b0^9"}, no_number),
                     ({"action": "sums", "n": "0x1^3"}, no_number),
+                    ({"action": "sums", "n": "0b" + "1" * 65537}, too_long),
+                    ({"action": "sums", "n": "0b1" + "0" * 65536}, too_long),
+                    ({"action": "sums", "n": "0b(10)1^65535"}, too_long),
+                    ({"action": "sums", "n": "0b" + "0 " * 65535 + "1"}, text_long),
+                    ({"action": "sums", "n": "0b" + "0" * 131071}, text_long),
+                    ({"action": "sums", "n": " " * 131071 + "27"}, text_long),
+                    ({"action": "sums", "n": "0x" + "0" * 131069 + "1b"}, text_long),
+                    ({"action": "sums", "n": "0" * 131072 + "33"}, text_long),
+                    ({"action": "sums", "n": "9" * 131073}, text_long),
+                    ({"action": "sums", "n": 27, "low": "0b" + "0" * 131071}, text_long),
+                    ({"action": "sums", "n": 27, "low": "0b" + "0" * 131070}, low_long),
                     ({"action": "sums", "n": "0b1^65537"}, too_long),
                     ({"action": "sums", "n": "0b1 0^65536"}, too_long),
                     ({"action": "sums", "n": "0b(10)^32769"}, too_long),
@@ -21825,6 +21855,8 @@ def check_collatz(binary, up, collatz):
                     ({"action": "cylinders", "depth": 2, "count": 0}, leaf_limits),
                     ({"action": "cylinders", "depth": 2, "first": -1}, leaf_limits),
                     ({"action": "cylinders", "depth": 2, "first": (1 << 64) - 1}, leaf_limits),
+                    ({"action": "cylinders", "depth": 2, "first": 10 ** 9 + 1},
+                     "first is at most 1000000000 for cylinders."),
                     ({"action": "cylinders", "depth": 2, "steps": 3},
                      "cylinders takes no argument steps."),
                     ({"action": "cylinders", "n": 27}, "cylinders takes no argument n."),

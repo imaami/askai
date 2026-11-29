@@ -634,9 +634,9 @@ check_leaves (struct collatz_word_tree *t,
 	mpz_clear(p);
 }
 
-/* Checks the tree of the word of the @p steps halvings at @p halvings,
- * each @p repeat times, with @p depth steps more. Returns the number of
- * its open leaves.
+/* Checks the tree of a word with @p depth steps more: the word is the
+ * @p steps halvings at @p halvings, written @p repeat times in a row.
+ * Returns the number of its open leaves.
  */
 static uint64_t
 check_tree (uint32_t const *halvings,
