@@ -27,7 +27,7 @@ direction for shared notes, stable members, and multiple execution routes.
 - C23 compiler
 - libcurl
 - json-c
-- GMP (for the plugin `debruijn.so`)
+- GMP (for the plugins `collatz.so` and `debruijn.so`)
 - GNU Readline (for `askai-cli`)
 - utf8proc (for `askai-cli`)
 - OpenSSL 3.5 or later (libssl, libcrypto), and its `openssl` command for the
@@ -2361,6 +2361,123 @@ An action refuses an argument that it does not use, and a number that is no
 sequence of its order in any rotation. The definition of the tool lists the
 arguments of each action in `_meta.askai.takes`, with a set for each form
 of the sequence of the action.
+
+### The collatz plugin
+
+`collatz.so` adds one tool, `collatz`, that prints the groups of 1 bits in
+the numbers of a Collatz sequence, and the events between the groups when a
+number is multiplied by 3. `make collatz.so` builds it from
+`src/collatz_plugin.c` and `src/collatz.c`, which reads the groups from the
+limbs of a number. The plugin links libgmp, which multiplies and shifts the
+limbs. The plugin has no options:
+
+```json
+{ "path": "/usr/libexec/askai/collatz.so" }
+```
+
+A step multiplies an odd number by 3, adds 1, and removes the 0 bits at the
+low end of the product. The count of the removed bits is the halvings of the
+step. The steps are numbered from 0, and the number of step t is the number
+that step t multiplies. The sequence ends at the number 1. The sequence of
+27 is 41 steps with 70 halvings.
+
+A group is a maximal run of 1 bits. Multiplied by 3, a group of L bits
+becomes an image of L + x bits. The extra width x is 1 for a group of one
+bit that no carry enters, and 2 for every other group. The event at the gap
+of g zero bits above a group is:
+
+- `free` if g > x. A 0 bit is left between the image of the group and the
+  image of the group above.
+- `touch` if g = x. The two images are one run of 1 bits.
+- `carry` if g < x. The top bit of the lower image and the lowest bit of the
+  upper image are the same bit. The sum is 0 there, and a carry enters the
+  group above.
+
+The + 1 is a carry that enters the lowest group. The gap above a group of
+one bit is a carry gap only if a carry entered the group. Such a group is a
+relay.
+The tool compares every product with four properties that it computes from
+the groups alone: the length, the number of 1 bits, the number of groups and
+the lowest 1 bit. A call fails if a product differs.
+
+The number of a call is `n`, or a pseudorandom number. `n` is a JSON integer
+from 1, or a string of a number of up to 65536 bits in the notation that
+`strtoll()` reads with the base 0, without a sign: hexadecimal after `0x`,
+binary after `0b`, octal after `0`, and else decimal. The 0 bits at the low
+end of `n` are removed before step 0. With `bits` in place of `n`, the
+number is a pseudorandom odd number of `bits` bits, from 1 to 65536. The
+same `bits`, `seed` and `runs` are the same number in every call. `seed` is
+0 by default. With `runs:true`, the number is long runs of 1 bits and of 0
+bits in turn. `action:"number"` prints the number, so that another program
+can read it.
+
+The output of an action is its result alone, as the output of a calculator:
+
+| Action | Output |
+| ------ | ------ |
+| `sums` | a name and a number on a line: `steps`, `halvings`, and the sums over the numbers of the steps of `bits`, `ones`, `groups`, `lone` (groups of one bit), `free`, `touch`, `carry` (gaps by event) and `relay` |
+| `table` | a line for each step: the step, the eight counts of the number of the step in the order of `sums`, and the halvings of the step, with a tab between two |
+| `groups` | a line for each group of the number of each step: the step, the position of the lowest bit, the length, `c` if a carry enters the group and `-` if none does, the gap above the group, and the event at the gap or `-` at the top group, with a tab between two |
+| `rows` | the number of each step in binary, and then the number after the last step; the highest 0 bit of a gap is printed as `t` for a touch and as `c` for a carry |
+| `images` | for each step the row of the number, two rows with the images of the groups, the product, and an empty line; then the number after the last step |
+| `number` | the number of the step `first`, in hexadecimal, such as `0x1b` |
+
+The output starts at the step `first`, 0 by default, and ends after `steps`
+steps, by default at the end of the sequence. The steps before `first` are
+computed and not printed. If the sequence ends before `first`, the output
+starts at the number 1. With `first:0`, `sums` adds the 0 bits that were
+removed from `n` to `halvings`, so that `steps` plus `halvings` is the
+number of steps of the usual Collatz function: 111 for 27.
+
+`rows` with `n:27, steps:4` prints
+
+```
+  11c11
+ 1t1t01
+  11111
+ 1c1111
+1000111
+```
+
+and `images` with `n:27, steps:1` prints
+
+```
+  11c11
+   1001
+1001  1
+1010010
+
+ 101001
+```
+
+The second row is the image of the group of the bits 0 and 1. The third row
+is the image of the group of the bits 3 and 4, and the + 1. The images of the
+groups 0, 2, 4 and so on are in the second row, and the images of the other
+groups in the third. The fourth row is the product 82, the sum of the two
+rows.
+
+Without `abs`, the lowest bit of every number is in the last column. With
+`abs:true`, `rows` and `images` leave every bit in the same column after the
+halvings of a step, and `groups` adds the halvings of all earlier steps to
+each position. With `triple:true`, a step multiplies by 3 and adds nothing.
+Such a sequence never ends, and the default of `steps` is 1.
+
+A call computes its sequence in slices of a quarter of a millisecond. The
+calls of other clients run between the slices. The sequence of a number of
+10000 random bits is about 24000 steps, and `sums` computes them in 0.2
+seconds. One step of a number of 65536 bits is computed in 0.1 milliseconds
+for `sums` and `table`, and in up to 0.5 milliseconds with the output of the
+other actions. A call fails with a text that contains the step:
+
+- at a number of more than 131072 bits. The sequence of the number of 65536
+  1 bits grows to 103872 bits.
+- when the output is over 16 MiB. `first` and `steps` select a part of the
+  sequence.
+- for `rows` and `images`, when a row is over 131070 columns.
+
+An action refuses an argument that it does not use. The definition of the
+tool lists the arguments of each action in `_meta.askai.takes`, with a set
+for `n` and a set for the arguments of a pseudorandom number.
 
 ## Limits
 

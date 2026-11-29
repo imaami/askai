@@ -20834,6 +20834,450 @@ def check_debruijn(binary, up, debruijn):
           "ranks, masks, addresses and arguments: PASS")
 
 
+def collatz_groups(n, plus):
+    """The groups of 1 bits of the odd number @p n, the lowest first, as
+    (position, length, carried, gap, event), for the product 3n + plus: a
+    model of src/collatz.c from the definitions of src/collatz.h. A carry
+    enters a group if the addition n + 2n + plus carries into the lowest bit
+    of the group. The event of the top group is None."""
+    carries = (3 * n + plus) ^ n ^ n << 1
+    runs = [(run.start(), run.end() - run.start())
+            for run in re.finditer("1+", bin(n)[:1:-1])]
+    groups = []
+    for i, (pos, length) in enumerate(runs):
+        carried = carries >> pos & 1
+        extra = 1 if length == 1 and not carried else 2
+        gap, event = 0, None
+        if i + 1 < len(runs):
+            gap = runs[i + 1][0] - pos - length
+            event = "free" if gap > extra else "touch" if gap == extra else "carry"
+        groups.append((pos, length, carried, gap, event))
+    return groups
+
+
+def collatz_tally(n, plus):
+    """The counts of the odd number @p n in the order of COLLATZ_TALLY_LIST()
+    (src/collatz.h): bits, ones, groups, lone, free, touch, carry, relay."""
+    groups = collatz_groups(n, plus)
+    events = [g[4] for g in groups]
+    return [n.bit_length(), bin(n).count("1"), len(groups),
+            sum(g[1] == 1 for g in groups), events.count("free"),
+            events.count("touch"), events.count("carry"),
+            sum(g[1] == 1 and g[4] == "carry" for g in groups)]
+
+
+def collatz_steps(n, plus=1, first=0, steps=None, absolute=False):
+    """The steps of the output of a call of the tool collatz for the number
+    @p n, as (step, number, product, halvings, shift), then the number after
+    the last step and its shift, and the halvings of sums. shift is the
+    halvings of the earlier steps if @p absolute, else 0."""
+    low = (n & -n).bit_length() - 1
+    n >>= low
+    if steps is None:
+        steps = 1 if not plus else 1 << 64
+    out, t, shift = [], 0, 0
+    while t < first + steps and not (plus and n == 1):
+        m = 3 * n + plus
+        v = (m & -m).bit_length() - 1
+        if t >= first:
+            out.append((t, n, m, v, shift))
+        n, t = m >> v, t + 1
+        shift += v if absolute else 0
+    return out, n, shift, sum(row[3] for row in out) + (0 if first else low)
+
+
+def collatz_sums(n, **how):
+    rows, _, _, halvings = collatz_steps(n, **how)
+    plus = how.get("plus", 1)
+    totals = [sum(column) for column in
+              zip(*(collatz_tally(x, plus) for _, x, _, _, _ in rows))] or [0] * 8
+    names = ("bits", "ones", "groups", "lone", "free", "touch", "carry", "relay")
+    return f"steps     {len(rows)}\nhalvings  {halvings}\n" + \
+        "".join(f"{name:<9} {value}\n" for name, value in zip(names, totals))
+
+
+def collatz_table(n, **how):
+    plus = how.get("plus", 1)
+    return "".join("\t".join(map(str, [t] + collatz_tally(x, plus) + [v])) + "\n"
+                   for t, x, _, v, _ in collatz_steps(n, **how)[0])
+
+
+def collatz_list(n, **how):
+    plus = how.get("plus", 1)
+    return "".join(f"{t}\t{shift + pos}\t{length}\t{'c' if carried else '-'}\t{gap}\t"
+                   f"{event or '-'}\n"
+                   for t, x, _, _, shift in collatz_steps(n, **how)[0]
+                   for pos, length, carried, gap, event in collatz_groups(x, plus))
+
+
+def collatz_rows(n, images=False, **how):
+    """The output of rows, or of images, for the number @p n: each row ends
+    at the lowest bit of its number, which is shift columns left of the last
+    column of the widest row."""
+    plus = how.get("plus", 1)
+    rows, last, last_shift = collatz_steps(n, **how)[:3]
+    width = max([last_shift + last.bit_length()] +
+                [shift + (m if images else x).bit_length() for _, x, m, _, shift in rows])
+    lines = []
+    for _, x, m, _, shift in rows:
+        columns = width - shift
+        groups = collatz_groups(x, plus)
+        row = list(f"{x:b}".rjust(columns))
+        for pos, length, _, gap, event in groups:
+            if gap:
+                row[columns - pos - length - gap] = {"free": "0", "touch": "t",
+                                                     "carry": "c"}[event]
+        lines.append("".join(row))
+        if not images:
+            continue
+        pair = [[" "] * columns, [" "] * columns]
+        if plus:
+            pair[1][-1] = "1"
+        for i, (pos, length, _, _, _) in enumerate(groups):
+            # The image of a group alone: 11 for one bit, else 1 0 1...1 0 1.
+            image = "11" if length == 1 else "10" + "1" * (length - 2) + "01"
+            pair[i % 2][columns - pos - len(image):columns - pos] = image
+        lines += ["".join(half).rstrip() for half in pair]
+        lines += [f"{m:b}".rjust(columns), ""]
+    lines.append(f"{last:b}".rjust(width - last_shift))
+    return "".join(line + "\n" for line in lines)
+
+
+def collatz_random(bits, seed=0, runs=False):
+    """The pseudorandom number of the tool collatz (collatz_plugin_random(),
+    src/collatz_plugin.c): 64 bits of SplitMix64 for each 64 bits of the
+    number from the lowest, or runs of 1 bits and 0 bits in turn from the
+    highest bit down. The highest and the lowest bit are 1."""
+    state = seed
+
+    def following():
+        nonlocal state
+        state = (state + 0x9e3779b97f4a7c15) % (1 << 64)
+        z = state
+        z = ((z ^ z >> 30) * 0xbf58476d1ce4e5b9) % (1 << 64)
+        z = ((z ^ z >> 27) * 0x94d049bb133111eb) % (1 << 64)
+        return z ^ z >> 31
+
+    n = 0
+    if not runs:
+        for limb in range((bits + 63) // 64):
+            n |= following() << 64 * limb
+        n &= (1 << bits) - 1
+    else:
+        longest = bits // (1 + following() % 4) or 1
+        pos, ones = bits, True
+        while pos:
+            length = min(1 + following() % longest, pos)
+            pos -= length
+            if ones:
+                n |= (1 << length) - 1 << pos
+            ones = not ones
+    return n | 1 << bits - 1 | 1
+
+
+def check_collatz(binary, up, collatz):
+    """The collatz plugin (src/collatz_plugin.c): the tool collatz with each
+    action, against outputs of the program collatz.c that the plugin was
+    written from and against a model of the groups in Python, calls that run
+    in many slices, a call whose client closes the connection, and the
+    arguments that the tool refuses."""
+    collatz = os.path.realpath(collatz)
+    # A number of 65536 bits is 19729 decimal digits long, and Python from
+    # 3.11 on converts at most 4300 digits unless the limit is removed.
+    if hasattr(sys, "set_int_max_str_digits"):
+        sys.set_int_max_str_digits(0)
+
+    def call(ai, **arguments):
+        status, _, body = ai.rpc("tools/call", {"name": "collatz", "arguments": arguments})
+        assert status == 200 and "result" in body, (status, body)
+        return body["result"]
+
+    def ok(ai, **arguments):
+        result = call(ai, **arguments)
+        assert not result.get("isError"), (arguments, result)
+        return text_of(result)
+
+    def refused(ai, **arguments):
+        result = call(ai, **arguments)
+        assert result.get("isError"), (arguments, result)
+        return text_of(result)
+
+    with tempfile.TemporaryDirectory() as d:
+        path = f"{os.path.realpath(d)}/askai.json"
+        with open(path, "w") as f:
+            json.dump(grouped({"url": up.url(), "plugins": [{"path": collatz}]}), f)
+        os.chmod(path, 0o600)
+        with Askai(binary, "-c", path, loops=1) as ai:
+            tools = ai.rpc("tools/list")[2]["result"]["tools"]
+            assert [t["name"] for t in tools] == ["ask_ai", "collatz"], tools
+            schema = tools[1]["inputSchema"]
+            assert schema["properties"]["action"]["enum"] == \
+                ["sums", "table", "groups", "rows", "images", "number"] and \
+                schema["required"] == ["action"] and \
+                schema["properties"]["offset"]["description"] == OFFSET_ABOUT, schema
+            # The arguments that a call of each action can contain, for the
+            # completion of clients, and the tool refuses every other
+            # argument. Each action is in a set with n and in a set with the
+            # arguments of a pseudorandom number.
+            def ways(*more):
+                return [["n", "triple", "first", *more, "offset"],
+                        ["bits", "seed", "runs", "triple", "first", *more, "offset"]]
+
+            takes = tools[1]["_meta"]["askai"]["takes"]
+            assert takes == {
+                "sums": ways("steps"),
+                "table": ways("steps"),
+                "groups": ways("steps", "abs"),
+                "rows": ways("steps", "abs"),
+                "images": ways("steps", "abs"),
+                "number": ways()}, takes
+            for action, sets in takes.items():
+                for other in set(schema["properties"]) - {"action"} - {a for s in sets for a in s}:
+                    assert refused(ai, action=action, n=27, **{other: 1}) == \
+                        f"{action} takes no argument {other}.", (action, other)
+                for other in ("seed", "runs"):
+                    assert refused(ai, action=action, n=27, **{other: 1}) == \
+                        f"{action} takes no argument {other}.", (action, other)
+
+            # The output of an action is its result alone. These texts are
+            # outputs of the program collatz.c for 27, whose sequence is 41
+            # multiplications and 70 halvings.
+            assert ok(ai, action="sums", n=27) == (
+                "steps     41\nhalvings  70\nbits      338\nones      204\n"
+                "groups    113\nlone      64\nfree      18\ntouch     22\n"
+                "carry     32\nrelay     13\n")
+            assert ok(ai, action="table", n=27, steps=5) == (
+                "0\t5\t4\t2\t0\t0\t0\t1\t0\t1\n1\t6\t3\t3\t3\t0\t2\t0\t0\t2\n"
+                "2\t5\t5\t1\t0\t0\t0\t0\t0\t1\n3\t6\t5\t2\t1\t0\t0\t1\t0\t1\n"
+                "4\t7\t4\t2\t1\t1\t0\t0\t0\t1\n")
+            assert ok(ai, action="groups", n=27, steps=2) == (
+                "0\t0\t2\tc\t1\tcarry\n0\t3\t2\tc\t0\t-\n1\t0\t1\tc\t2\ttouch\n"
+                "1\t3\t1\t-\t1\ttouch\n1\t5\t1\t-\t0\t-\n")
+            assert ok(ai, action="rows", n=27, steps=4) == (
+                "  11c11\n 1t1t01\n  11111\n 1c1111\n1000111\n")
+            assert ok(ai, action="images", n=27, steps=2) == (
+                "  11c11\n   1001\n1001  1\n1010010\n\n"
+                " 1t1t01\n11   11\n  11  1\n1111100\n\n  11111\n")
+            assert ok(ai, action="images", n=27, triple=True) == (
+                "  11c11\n   1001\n1001\n1010001\n\n1010001\n")
+            assert ok(ai, action="rows", n=27, steps=6, abs=True) == (
+                "          11c11\n        1t1t01\n       11111\n     1c1111\n"
+                "   1000111\n  11c1c11\n10100001\n")
+            assert ok(ai, action="number", n=27) == "0x1b\n"
+            assert ok(ai, action="number", n=27, first=3) == "0x2f\n"
+            # The number in each notation, and the 0 bits at the low end of
+            # an even number, which sums counts as halvings.
+            for n in (27, "27", "0x1b", "0X1B", "0b11011", "033", " \t27", "0x001b"):
+                assert ok(ai, action="number", n=n) == "0x1b\n", n
+            assert ok(ai, action="number", n=hex(27 << 70)) == "0x1b\n"
+            assert ok(ai, action="sums", n=hex(27 << 70)) == \
+                ok(ai, action="sums", n=27).replace("halvings  70", "halvings  140")
+            assert ok(ai, action="sums", n=hex(27 << 70), first=1) == \
+                ok(ai, action="sums", n=27, first=1)
+            assert ok(ai, action="number", n=(1 << 64) - 1) == "0x" + "f" * 16 + "\n"
+            assert ok(ai, action="number", n=str(3 ** 300)) == f"{3 ** 300:#x}\n"
+
+            # Each action against the model, for numbers of one limb and of
+            # several, with groups and gaps across the ends of the limbs, with
+            # and without + 1, for a part of the steps, and with abs.
+            for n in (1, 3, 7, 12, 27, 255, 703, (1 << 64) - 1, (1 << 64) + 1,
+                      (1 << 127) - 1, 3 << 63 | 1, 1 << 128 | 1 << 64 | 1,
+                      int("10" * 100, 2) + 1, int("110" * 70, 2) + 1,
+                      collatz_random(200, 5), collatz_random(333, 6, True)):
+                for how in ({}, {"steps": 3}, {"first": 2, "steps": 4}, {"first": 9},
+                            {"plus": 0}, {"plus": 0, "first": 3, "steps": 5}):
+                    if "steps" not in how and how.get("plus", 1) and n.bit_length() > 130:
+                        how = how | {"steps": 60}
+                    args = {"n": hex(n)} | {k: v for k, v in how.items() if k != "plus"} | \
+                        ({} if how.get("plus", 1) else {"triple": True})
+                    assert ok(ai, action="sums", **args) == collatz_sums(n, **how), args
+                    assert ok(ai, action="table", **args) == collatz_table(n, **how), args
+                    for absolute in (False, True):
+                        more = args | ({"abs": True} if absolute else {})
+                        how_abs = how | {"absolute": absolute}
+                        assert ok(ai, action="groups", **more) == \
+                            collatz_list(n, **how_abs), more
+                        assert ok(ai, action="rows", **more) == \
+                            collatz_rows(n, **how_abs), more
+                        assert ok(ai, action="images", **more) == \
+                            collatz_rows(n, True, **how_abs), more
+                    rows, last, _, _ = collatz_steps(n, **how)
+                    args.pop("steps", None)
+                    assert ok(ai, action="number", **args) == \
+                        f"{rows[0][1] if rows else last:#x}\n", args
+            # An output that starts after the end of the sequence starts at
+            # the number 1.
+            assert ok(ai, action="table", n=27, first=41) == ""
+            assert ok(ai, action="groups", n=27, first=1000) == ""
+            assert ok(ai, action="rows", n=27, first=1000) == "1\n"
+            assert ok(ai, action="images", n=27, first=41) == "1\n"
+            assert ok(ai, action="number", n=27, first=1000) == "0x1\n"
+            assert ok(ai, action="sums", n=27, first=1000).startswith("steps     0\n")
+            # The offset of a paged tool is a byte of the output.
+            table = ok(ai, action="table", n=27)
+            assert len(table.splitlines()) == 41 and \
+                ok(ai, action="table", n=27, offset=100) == table[100:]
+
+            # A pseudorandom number: the same number for the same bits, seed
+            # and runs, of exactly bits bits, and odd.
+            for bits, seed, runs in ((1, 0, False), (1, 7, True), (2, 5, False), (3, 1, True),
+                                     (64, 1, False), (64, 1, True), (65, 0, True),
+                                     (128, 0, False), (129, 11, False), (200, 2, True),
+                                     (1000, 3, False), (4097, 2 ** 64 - 1, True),
+                                     (65536, 9, False), (65536, 9, True)):
+                more = ({"seed": seed} if seed else {}) | ({"runs": True} if runs else {})
+                n = int(ok(ai, action="number", bits=bits, **more), 16)
+                assert n == collatz_random(bits, seed, runs) and n.bit_length() == bits and \
+                    n & 1, (bits, seed, runs)
+            assert ok(ai, action="number", bits=64, seed=1) == "0x910a2dec89025cc1\n"
+            assert ok(ai, action="number", bits=64, seed=1, runs=True) == \
+                "0xff00000001ffe001\n"
+            assert ok(ai, action="table", bits=300, seed=4, steps=20) == \
+                collatz_table(collatz_random(300, 4), steps=20)
+
+            # A sequence of many slices: the call parks, and each step of the
+            # loop runs one slice. The steps and the halvings are those of
+            # Python integers, and the sums of bits and ones too.
+            n = collatz_random(12000, 3)
+            rows, last, _, halvings = collatz_steps(n)
+            assert last == 1 and len(rows) > 28000
+            assert ok(ai, action="sums", bits=12000, seed=3).splitlines()[:4] == [
+                f"steps     {len(rows)}", f"halvings  {halvings}",
+                f"bits      {sum(x.bit_length() for _, x, _, _, _ in rows)}",
+                f"ones      {sum(bin(x).count('1') for _, x, _, _, _ in rows)}"]
+            # A number of 65536 1 bits grows for 65535 steps to 2 * 3^65535 - 1,
+            # a number of 103872 bits. The steps before first are computed
+            # without output.
+            ones = (1 << 65536) - 1
+            assert ok(ai, action="table", n=hex(ones), first=65535, steps=1).split("\t")[:3] == \
+                ["65535", "103872", str(bin(2 * 3 ** 65535 - 1).count("1"))]
+            assert ok(ai, action="number", n=bin(ones), first=65535) == \
+                f"{2 * 3 ** 65535 - 1:#x}\n"
+            # Steps of the largest numbers, whose output is megabytes.
+            big = collatz_random(65536, 1)
+            assert ok(ai, action="groups", bits=65536, seed=1, steps=4, abs=True) == \
+                collatz_list(big, steps=4, absolute=True)
+            assert ok(ai, action="images", bits=65536, seed=1, steps=3) == \
+                collatz_rows(big, True, steps=3)
+            # The calls above ran in many steps of the loop, each step one
+            # slice, and no step copied more than the bound of a step.
+            values = ai.metrics()
+            assert values['askai_loop_step_seconds_count{loop="1",kind="bulk"}'] > 1000 and \
+                values['askai_loop_step_work_max{loop="1",unit="tasks"}'] == 1 and \
+                values['askai_loop_step_work_max{loop="1",unit="copy"}'] <= 1 << 20, values
+
+            # A client that closes its connection ends its call: askai frees
+            # the call, and the loop is idle again. The sums of this number
+            # are computed in many seconds.
+            def cpu():
+                with open(f"/proc/{ai.proc.pid}/stat") as f:
+                    ticks = sum(map(int, f.read().rsplit(")", 1)[1].split()[11:13]))
+                return ticks / os.sysconf("SC_CLK_TCK")
+
+            with socket.create_connection(("127.0.0.1", ai.port), 10) as sock:
+                sock.sendall(rpc_request(7, {"name": "collatz", "arguments": {
+                    "action": "sums", "n": hex(ones)}}, "tools/call"))
+                used = cpu()
+                time.sleep(0.5)
+                assert cpu() - used > 0.2, "the call does not run"
+                assert ai.rpc("ping")[0] == 200
+            time.sleep(0.3)
+            used = cpu()
+            time.sleep(0.5)
+            assert cpu() - used < 0.1, "the call of a closed connection still runs"
+            assert ok(ai, action="number", n=5, first=1) == "0x1\n"
+
+            # A sequence without + 1 never ends. The call fails at the
+            # number of more than 131072 bits, and so does a call whose
+            # output is over 16 MiB or whose rows are too wide.
+            # The number of step t of this sequence is 3^t. The number is too
+            # long in the steps before first, in the steps that rows counts
+            # for the width of its rows, or in the steps of the output.
+            assert (3 ** 82697).bit_length() == 131072 < (3 ** 82698).bit_length()
+            for arguments in ({"action": "number", "first": 100000},
+                              {"action": "rows", "first": 82690, "steps": 100},
+                              {"action": "sums", "first": 82690, "steps": 100}):
+                assert refused(ai, n=1, triple=True, **arguments) == \
+                    "The number of step 82698 is over 131072 bits.", arguments
+            # Each row of this sequence is as wide as its longest number.
+            width = max(x.bit_length() for _, x, _, _, _ in rows)
+            assert refused(ai, action="rows", bits=12000, seed=3) == \
+                f"The output is over 16777216 bytes at step {(16 << 20) // (width + 1)}. " \
+                "Pass first and steps for a part of the sequence."
+            wide = refused(ai, action="rows", bits=40000, seed=3, abs=True)
+            assert re.fullmatch(r"The rows are \d{6} columns wide, and a row is at most "
+                                r"131070 columns\. Pass first and steps for a part of the "
+                                r"sequence\.", wide), wide
+            # The number of a call is at most 65536 bits long.
+            assert ok(ai, action="number", n=bin(ones)) == f"{ones:#x}\n"
+            assert ok(ai, action="number", n=str(ones)) == f"{ones:#x}\n"
+            assert ok(ai, action="number", n="0" + oct(ones)[2:]) == f"{ones:#x}\n"
+            too_long = "The n argument must be a number of at most 65536 bits."
+            no_number = ("The n argument must be a whole number from 1: a JSON integer, or "
+                         "a string of digits without a sign, hexadecimal after 0x, binary "
+                         "after 0b, octal after 0, else decimal.")
+            limits = "first must be a whole number from 0, and steps a whole number from 1."
+            random = "bits must be a whole number from 1 to 65536, and seed a whole number from 0."
+            for arguments, text in (
+                    ({"action": "sums", "n": hex(ones + 1)}, too_long),
+                    ({"action": "sums", "n": bin(ones + 1)}, too_long),
+                    ({"action": "sums", "n": str(ones + 1)}, too_long),
+                    ({"action": "sums", "n": "0" + oct(ones + 1)[2:]}, too_long),
+                    ({"action": "sums", "n": "9" * 30000}, too_long),
+                    ({"action": "sums", "n": 0}, no_number),
+                    ({"action": "sums", "n": "0"}, no_number),
+                    ({"action": "sums", "n": "0x0"}, no_number),
+                    ({"action": "sums", "n": ""}, no_number),
+                    ({"action": "sums", "n": "0x"}, no_number),
+                    ({"action": "sums", "n": "0b"}, no_number),
+                    ({"action": "sums", "n": "-27"}, no_number),
+                    ({"action": "sums", "n": "+27"}, no_number),
+                    ({"action": "sums", "n": "27 "}, no_number),
+                    ({"action": "sums", "n": "1e3"}, no_number),
+                    ({"action": "sums", "n": "0x1g"}, no_number),
+                    ({"action": "sums", "n": "0b102"}, no_number),
+                    ({"action": "sums", "n": "089"}, no_number),
+                    ({"action": "sums", "n": -3}, no_number),
+                    ({"action": "sums", "n": 1.5}, no_number),
+                    ({"action": "sums", "n": True}, no_number),
+                    ({"action": "sums", "n": None}, no_number),
+                    ({"action": "sums", "n": [27]}, no_number),
+                    ({"action": "sums", "n": 27, "first": -1}, limits),
+                    ({"action": "sums", "n": 27, "first": "1"}, limits),
+                    ({"action": "sums", "n": 27, "steps": 0}, limits),
+                    ({"action": "sums", "n": 27, "steps": 1.5}, limits),
+                    ({"action": "sums", "bits": 0}, random),
+                    ({"action": "sums", "bits": 65537}, random),
+                    ({"action": "sums", "bits": "64"}, random),
+                    ({"action": "sums", "bits": 64, "seed": -1}, random),
+                    ({"action": "sums", "bits": 64, "seed": "1"}, random),
+                    ({"action": "sums", "bits": 64, "runs": 1},
+                     "The runs argument must be true or false."),
+                    ({"action": "sums", "n": 27, "triple": "true"},
+                     "The triple argument must be true or false."),
+                    ({"action": "rows", "n": 27, "abs": 0},
+                     "The abs argument must be true or false."),
+                    ({"action": "sums", "n": 27, "bits": 64},
+                     "sums takes one number: n, or bits."),
+                    ({"action": "sums"}, "sums needs the argument n."),
+                    ({"action": "number", "seed": 4}, "number needs the argument n."),
+                    ({"action": "sum", "n": 27},
+                     "The action argument must be one of: sums, table, groups, rows, "
+                     "images, number."),
+                    ({"n": 27},
+                     "The action argument must be one of: sums, table, groups, rows, "
+                     "images, number."),
+                    ({"action": "sums", "n": 27, "x": 1},
+                     "x is not an argument of the tool."),
+                    ({"action": "sums", "n": 27, "offset": -1}, None)):
+                got = refused(ai, **arguments)
+                assert got == text if text else "offset" in got, (arguments, got)
+    print("collatz: sums, table, groups, rows, images and number against outputs of "
+          "collatz.c and against a model, for a part of the steps, with abs and without "
+          "+ 1; numbers in each notation, pseudorandom numbers; calls of many slices, a "
+          "closed connection; refused numbers, limits and arguments: PASS")
+
+
 def check_godbolt(binary, up, godbolt):
     """The godbolt plugin (src/godbolt.c) against a local mock of Compiler
     Explorer (MockCE).
@@ -21733,6 +22177,8 @@ def main():
         os.path.join(os.path.dirname(binary), "godbolt.so")
     debruijn = sys.argv[4] if len(sys.argv) > 4 else \
         os.path.join(os.path.dirname(binary), "debruijn.so")
+    collatz = sys.argv[5] if len(sys.argv) > 5 else \
+        os.path.join(os.path.dirname(binary), "collatz.so")
     up = Upstream()
     try:
         for check in (check_legacy_session, check_protocols, check_chatgpt_configuration, check_chatgpt, check_auth_command, check_upstream_errors,
@@ -21767,6 +22213,7 @@ def main():
                       lambda binary, up: check_web(binary, up, plugin),
                       lambda binary, up: check_godbolt(binary, up, godbolt),
                       lambda binary, up: check_debruijn(binary, up, debruijn),
+                      lambda binary, up: check_collatz(binary, up, collatz),
                       check_classes,
                       check_shutdown,
                       check_watchdog, check_stalled_stderr):
