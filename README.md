@@ -2613,12 +2613,14 @@ and the first 12 digits of the share. The class of a word of A halvings is
 8	173	367/2^12	8.95996093750e-2
 ```
 
-so 173 words of 8 steps are open, and they are 367/4096 of the odd numbers:
-the sequences of the other odd numbers are below their first number after 8
-steps or fewer, except for the exceptions that `cylinders` lists. After 40
-steps the share is 0.00298. The counts are sums over the halvings of the
-words, so the 2048 levels of the deepest tree, whose last count is 924
-digits long, are computed in 0.1 seconds.
+so 173 words of 8 steps are open, and they are 367/4096 of the odd numbers.
+For each of those numbers, the number after every one of the 8 steps is
+greater than the number itself. The other odd numbers are less after 8 steps
+or fewer, except for the exceptions that `cylinders` lists. After 40 steps
+the share is 0.00298. The counts are sums over the halvings of the words, so
+the 2048 levels of the deepest tree, whose last count is 924 digits long,
+are computed in 0.1 seconds. `first` and `count` select the lines, as for
+`cylinders`.
 
 A call computes its sequence in slices of a quarter of a millisecond. The
 calls of other clients run between the slices. The sequence of a number of
@@ -2630,12 +2632,14 @@ other actions. A call fails with a text that contains the step:
 - at a number of more than 131072 bits. The sequence of the number of 65536
   1 bits grows to 103872 bits.
 - when the output is over 16 MiB. `first` and `steps` select a part of the
-  sequence.
+  sequence. For `cylinders` and `levels`, the text contains the line, and
+  `first` and `count` select a part of the lines.
 - for `rows` and `images`, when a row is over 131070 columns.
 
 An action refuses an argument that it does not use. The definition of the
-tool lists the arguments of each action in `_meta.askai.takes`, with a set
-for `n` and a set for the arguments of a pseudorandom number.
+tool lists the arguments of each action in `_meta.askai.takes`: for an
+action of a sequence a set for `n` and a set for the arguments of a
+pseudorandom number, and for `cylinders` and `levels` a set with `word`.
 
 ## Limits
 

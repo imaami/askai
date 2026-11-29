@@ -137,7 +137,8 @@ collatz_step (mp_srcptr n,
 	         - s.tally[COLLATZ_TALLY_CARRY];
 	s.groups = s.tally[COLLATZ_TALLY_GROUPS] + s.tally[COLLATZ_TALLY_MIDDLE]
 	           + s.tally[COLLATZ_TALLY_FREE] + !plus
-	           - s.tally[COLLATZ_TALLY_LONE0] - s.tally[COLLATZ_TALLY_CARRY];
+	           - s.tally[COLLATZ_TALLY_LONE0]
+	           - s.tally[COLLATZ_TALLY_CARRY];
 	return s;
 }
 

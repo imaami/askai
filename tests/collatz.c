@@ -470,11 +470,14 @@ check_word (uint32_t const *halvings,
 		 * for the tail. 2^A T^K(n) = 3^K n + b for the word. */
 		for (unsigned j = 0; j <= more; ++j) {
 			steps_of(t, r, steps, got);
-			CHECK(!steps || !memcmp(got, halvings,
-			                        (steps - 1) * sizeof *got));
-			CHECK(!steps
-			      || (tail ? got[steps - 1] >= halvings[steps - 1]
-			               : got[steps - 1] == halvings[steps - 1]));
+			if (steps) {
+				uint32_t const last = halvings[steps - 1];
+
+				CHECK(!memcmp(got, halvings,
+				              (steps - 1) * sizeof *got));
+				CHECK(tail ? got[steps - 1] >= last
+				           : got[steps - 1] == last);
+			}
 			if (!tail) {
 				mpz_mul_2exp(t, t, total);
 				mpz_submul(t, p, r);
@@ -502,7 +505,7 @@ check_words (void)
 	uint32_t halvings[COLLATZ_WORD_STEPS];
 	struct collatz_word w = collatz_word();
 
-	check_word(halvings, 0, 3);
+	check_word(nullptr, 0, 3);
 	for (uint32_t steps = 1; steps <= 6; ++steps)
 		for (uint32_t code = 0; code < 1U << 2 * steps; ++code) {
 			for (uint32_t i = 0; i < steps; ++i)

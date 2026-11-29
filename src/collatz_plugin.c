@@ -144,7 +144,7 @@ static_assert(JB_UINT_MAX == UINT64_C(18446744073709551614)
               && COLLATZ_PLUGIN_COLUMNS == 16, "the texts of the tool");
 static_assert(COLLATZ_PLUGIN_COLUMNS * (UTIL_DECIMAL + 1)
               <= COLLATZ_PLUGIN_LINE, "a line of table");
-static_assert(COLLATZ_WORD_LIMBS <= COLLATZ_PLUGIN_LIMBS
+static_assert(COLLATZ_PLUGIN_LIMBS - COLLATZ_WORD_LIMBS >= 0
               && COLLATZ_WORD_STEPS == 2048 && COLLATZ_WORD_BITS == 4096,
               "the numbers of a word in the limbs of a call, and the texts");
 
@@ -2058,8 +2058,8 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"of word, up to depth more, with tabs: K, the count of the "
 		"open words of K steps in the tree of word, the share of their "
 		"classes among the odd numbers as N/2^E, and the first 12 "
-		"digits of the share. The sequences of those numbers start "
-		"with word and are not shown to come down in K steps.\"}",
+		"digits of the share. For a number n of those classes, T^k(n) "
+		"> n for every k from one more than the steps of word to K.\"}",
 	[COLLATZ_PLUGIN_ARG_N] =
 		"{\"type\":[\"integer\",\"string\"],"
 		"\"description\":\"The number, from 1: a JSON integer of at "

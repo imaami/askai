@@ -21431,9 +21431,9 @@ def check_collatz(binary, up, collatz):
                            .split("descent")[1]) <= 6, high
 
             # levels: the open words of the tree of the empty word by their
-            # steps, and their share of the odd numbers. After 8 steps the
-            # sequences of 367/4096 of the odd numbers are not shown to be
-            # below their first number.
+            # steps, and their share of the odd numbers. 367/4096 of the odd
+            # numbers are greater after each of their first 8 steps than at
+            # first.
             assert ok(ai, action="levels", depth=8) == (
                 "1\t1\t1/2^1\t5.00000000000e-1\n2\t2\t3/2^3\t3.75000000000e-1\n"
                 "3\t3\t1/2^2\t2.50000000000e-1\n4\t7\t13/2^6\t2.03125000000e-1\n"

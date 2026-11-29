@@ -33,8 +33,8 @@
  * whose sequence repeats the word without end.
  *
  * The tree of a word is the words that start with it. A word with d > 0
- * is a leaf. A word with d <= 0 is open: its sequence did not come down
- * to its first number at that step. The words below an open word are that
+ * is a leaf. A word with d <= 0 is open: K steps after a number of its
+ * class, the number is not less. The words below an open word are that
  * word with one more step of x halvings: open words for the x under some
  * x', and the tail with x' halvings or more, which is a leaf with d > 0.
  * An open word with as many steps as the tree allows is a leaf too. The
@@ -42,9 +42,9 @@
  *
  * A level of a tree is its open words of one number of steps. The share
  * of a class modulo 2^(A+1) among the odd numbers is 2^-A, and the share
- * of a level is the sum over its words: the odd numbers whose sequence
- * starts with the first word and did not come down to its first number in
- * that many steps.
+ * of a level is the sum over its words. Those are the numbers n of the
+ * class of the first word with T^k(n) >= n for every k from the steps of
+ * the first word to the steps of the level.
  *
  * A number is limbs of libgmp, as in collatz.h. Only
  * collatz_word_levels_create() allocates memory, and no function changes

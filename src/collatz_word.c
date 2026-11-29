@@ -247,7 +247,7 @@ collatz_word_tree_next (struct collatz_word_tree *t)
 		/* The word before, and the least halvings of a next step
 		 * with which a word of one more step has d > 0: the
 		 * halvings with which 2^A is as long as 3^K, or longer. */
-		uint16_t const last = t->word[--t->steps];
+		uint32_t const last = t->word[--t->steps];
 
 		t->halvings -= last;
 
