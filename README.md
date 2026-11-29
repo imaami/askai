@@ -2395,10 +2395,9 @@ of g zero bits above a group is:
 
 The + 1 is a carry that enters the lowest group. The gap above a group of
 one bit is a carry gap only if a carry entered the group. Such a group is a
-relay.
-The tool compares every product with four properties that it computes from
-the groups alone: the length, the number of 1 bits, the number of groups and
-the lowest 1 bit. A call fails if a product differs.
+relay. The tool compares every product with four properties that it computes
+from the groups alone: the length, the number of 1 bits, the number of
+groups and the lowest 1 bit. A call fails if a product differs.
 
 The number of a call is `n`, or a pseudorandom number. `n` is a JSON integer
 from 1, or a string of a number of up to 65536 bits in the notation that
