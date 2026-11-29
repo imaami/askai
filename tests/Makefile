@@ -3,12 +3,12 @@ override TEST_DIR := $(dir $(realpath $(lastword $(MAKEFILE_LIST))))
 include $(TEST_DIR)../mk/o.mk
 $(call set-build-dir,$(TEST_DIR)../build)
 
-.PHONY: default check check-ai check-askai check-buf check-build check-cdb check-chatgpt check-cli check-completion \
+.PHONY: default check check-ai check-askai check-buf check-build check-cdb check-chatgpt check-cli check-collatz check-completion \
         check-cstr-view check-datauri check-debruijn check-dstr check-git-run check-jb check-handle check-instance check-journal check-ledger check-load \
         check-evidence check-finding check-graph check-member check-ref check-seen check-store check-turn load load-build
 default:; @:
 check: | check-completion check-askai check-cli check-ai check-chatgpt check-jb check-cdb check-buf check-build \
-         check-datauri check-debruijn check-handle check-turn check-instance check-git-run check-journal check-ledger \
+         check-collatz check-datauri check-debruijn check-handle check-turn check-instance check-git-run check-journal check-ledger \
          check-evidence check-finding check-graph check-member check-ref check-seen check-store check-dstr \
          check-load
 
@@ -86,6 +86,8 @@ override JSON_INCLUDES = $(call test-pkg-config,JSON_INCLUDES,--cflags json-c)
 override JSON_LIBS = $(call test-pkg-config,JSON_LIBS,--libs json-c)
 override UTF8_INCLUDES = $(call test-pkg-config,UTF8_INCLUDES,--cflags libutf8proc)
 override UTF8_LIBS = $(call test-pkg-config,UTF8_LIBS,--libs libutf8proc)
+override GMP_INCLUDES = $(call test-pkg-config,GMP_INCLUDES,--cflags gmp)
+override GMP_LIBS = $(call test-pkg-config,GMP_LIBS,--libs gmp)
 override AUTOCOMPLETE_OBJECTS := $Otests/autocomplete_fixture.c.o \
                                  $Otests/src/autocomplete.c.o $Otests/src/cli_command.c.o \
                                  $Otests/src/dstr.c.o $Otests/src/jb.c.o
@@ -276,6 +278,16 @@ check-ref: $Otests/ref
 # and src/debruijn_order.c for the orders that both have.
 check-debruijn: $Otests/debruijn
 	$<
+
+# Unit tests of the groups of 1 bits of a number, src/collatz.c, against
+# the numbers themselves and the mpz functions of libgmp.
+check-collatz: $Otests/collatz
+	$<
+
+$Otests/collatz: $Otests/collatz.c.o $Otests/src/collatz.c.o
+	$(CC) $(TEST_FLAGS) $(CFLAGS) $(LDFLAGS) -o "$@" $^ $(GMP_LIBS)
+
+$Otests/collatz.c.o $Otests/src/collatz.c.o: CPPFLAGS += $(GMP_INCLUDES)
 
 check-journal: $Otests/journal
 	@directory=$$(mktemp -d) || exit 1; \
