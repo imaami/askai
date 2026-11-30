@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -o errexit -o pipefail
+export LC_ALL=C TZ=UTC GIT_NO_REPLACE_OBJECTS=1
+unset RCSINIT GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_NAMESPACE \
+    GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_SHALLOW_FILE
+here=$(dirname -- "$(realpath -e -- "$0")")
+
+usage() {
+    cat <<'HELP'
+Usage: rcs-to-git -o NEW.git [-v] [-l links.tsv] SOURCE=RCS_DIR [SOURCE=RCS_DIR ...]
+Import independent RCS archives and publish the evidence in tag rcs-evidence.
+Use a separate source name for each backup or fork. The first source selects
+the initial checkout branch. The output directory must not already exist.
+Use -v to verify every mapped file revision with independent GNU co -kb.
+HELP
+}
+fail() { echo "rcs-to-git: $*" >&2; exit 1; }
+out= links=
+while getopts ':o:l:vh' arg; do
+    case $arg in
+        o) out=$OPTARG ;;
+        l) links=$(realpath -e -- "$OPTARG") ;;
+        v) export RCS_VERIFY_BLOBS=1 ;;
+        h) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+shift "$((OPTIND - 1))"
+[[ -n $out && $# -gt 0 ]] || { usage >&2; exit 2; }
+[[ -z $links || -f $links ]] || fail "invalid links file"
+[[ -x $here/build/stitch && -x $here/build/overlap ]] ||
+    fail "build the helpers first with make -C $here"
+[[ ! -e $out && ! -L $out ]] || fail "output already exists: $out"
+parent=$(realpath -e -- "$(dirname -- "$out")")
+out=$parent/$(basename -- "$out")
+declare -A dirs
+names=()
+for spec in "$@"; do
+    name=${spec%%=*}
+    [[ $spec == *=?* && $name =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] ||
+        fail "expected NAME=DIR, with a 1–64 character name using letters, digits, '_' or '-' and starting with a letter or digit"
+    [[ ! ${dirs[$name]+seen} ]] || fail "duplicate source name: $name"
+    dir=$(realpath -e -- "${spec#*=}")
+    [[ -d $dir ]] || fail "not a directory: $dir"
+    [[ $parent/ != "$dir/"* && $dir != / ]] ||
+        fail "output must be outside source $name"
+    dirs[$name]=$dir
+    names+=("$name")
+done
+
+tmp=$(mktemp -d -- "$parent/.rcs-to-git.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+repo=$tmp/result.git
+reports=$tmp/evidence
+mkdir -p -- "$reports"/{revisions,symbols,diagnostics}
+git init --quiet --bare --template= "$repo"
+gitdir() { git --git-dir="$repo" "$@"; }
+printf 'source\tbranches\ttags\tmapped_revisions\n' > "$reports/sources.tsv"
+cvs-fast-export -V > "$reports/exporter-version.txt" 2>&1
+for name in "${names[@]}"; do
+    echo "Importing $name" >&2
+    stage=$tmp/input.git
+    revisions=$reports/revisions/$name.tsv
+    diagnostics=$reports/diagnostics/$name.txt
+    if ! "$here/import-rcs" "${dirs[$name]}" "$stage" "$revisions" "$reports/symbols/$name.tsv" 2>"$diagnostics"; then
+        cat -- "$diagnostics" >&2
+        fail "import failed for $name"
+    fi
+    cat -- "$diagnostics" >&2
+    gitdir fetch --quiet --no-tags --no-write-fetch-head "$stage" \
+        "+refs/heads/*:refs/rcs/source/$name/heads/*" \
+        "+refs/tags/*:refs/rcs/source/$name/tags/*" \
+        "+refs/heads/*:refs/heads/archive/$name/*" \
+        "+refs/tags/*:refs/tags/source/$name/*"
+    heads=$(git --git-dir="$stage" for-each-ref --format='%(refname)' refs/heads/)
+    [[ -n $heads ]] || fail "source $name produced no branch"
+    if [[ $name == "${names[0]}" ]]; then
+        first=$(git --git-dir="$stage" symbolic-ref -q HEAD || true)
+        if [[ $first != refs/heads/* ]] || ! git --git-dir="$stage" show-ref --verify --quiet "$first"; then
+            first=${heads%%$'\n'*}
+        fi
+        checkout=refs/heads/recovered/$name/${first#refs/heads/}
+    fi
+    nheads=$(wc -l <<< "$heads")
+    ntags=$(git --git-dir="$stage" for-each-ref --format='%(refname)' refs/tags/ | wc -l)
+    nrows=$(wc -l < "$revisions")
+    printf '%s\t%d\t%d\t%d\n' "$name" "$nheads" "$ntags" "$((nrows - 1))" >> "$reports/sources.tsv"
+    rm -rf -- "$stage"
+done
+
+echo 'Comparing per-file revisions and commit trees' >&2
+"$here/build/overlap" "$repo" "$reports"
+if [[ -n $links ]]; then
+    "$here/build/stitch" "$repo" "$reports" "$links"
+else
+    "$here/build/stitch" "$repo" "$reports"
+fi
+gitdir show-ref --verify --quiet "$checkout" || fail "no recovered branch for $checkout"
+gitdir symbolic-ref HEAD "$checkout"
+
+# Store the reports in an independent commit, outside the recovered project
+# history. These are ordinary Git objects, readable by an unmodified client.
+(
+    cd -- "$reports"
+    export GIT_INDEX_FILE=$tmp/evidence.index
+    gitdir --work-tree="$reports" -c core.autocrlf=false -c core.attributesFile=/dev/null add --force --all -- .
+    tree=$(gitdir write-tree)
+    epoch=$(gitdir log --all -1 --format=%ct)
+    export GIT_AUTHOR_NAME='RCS import' GIT_COMMITTER_NAME='RCS import'
+    export GIT_AUTHOR_EMAIL='rcs-import@localhost' GIT_COMMITTER_EMAIL='rcs-import@localhost'
+    export GIT_AUTHOR_DATE="@$epoch +0000" GIT_COMMITTER_DATE="@$epoch +0000"
+    evidence=$(gitdir -c commit.gpgSign=false commit-tree "$tree" -m 'Record RCS import evidence')
+    gitdir update-ref refs/tags/rcs-evidence "$evidence"
+)
+gitdir fsck --strict --no-progress
+# GNU mv -n may return success when another publisher wins the race.
+mv -Tn -- "$repo" "$out"
+[[ ! -e $repo ]] || fail "output appeared during import: $out"
+echo "Created $out" >&2
