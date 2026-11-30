@@ -1541,6 +1541,7 @@ table:
 | ------ | ------------------ |
 | `--man` | `tools.man.enabled` |
 | `--git PATH` | `tools.git.repositories` |
+| `--rcs-history` | `tools.git.rcs-history` |
 | `--git-timeout SECONDS` | `tools.git.timeout` |
 | `--code REPO=FILE` | `tools.code.compile-commands` |
 | `--code-unconfined` | `tools.code.unconfined` |
@@ -1672,6 +1673,15 @@ does not exist and one that is not reachable. A failed `read` or `cat-file` of
 a `commit:path` gets only the note that the commit has no file at that path,
 and other failed `show` and `cat-file` calls give a generic committed-object
 error, so that Git's local-file existence hints cannot reveal uncommitted paths.
+
+#### `rcs-history`
+
+The boolean `tools.git.rcs-history` defaults to false. Enable it with a
+`--git` repository to offer the read-only tool `rcs_history`. Its evidence
+tables are committed under the tag `rcs-evidence`. A call selects a
+repository and section. The `revisions` and `symbols` sections also require
+a source identifier from the `sources` table. The tool supports the Git tool's
+output window and timeout.
 
 #### `git-timeout`
 

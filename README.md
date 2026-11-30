@@ -731,6 +731,28 @@ that process is still killed at the deadline, when the client of the call
 closes the connection, or when `askai` stops. Until the output ends, that
 `git` still counts toward the limit of 16 processes.
 
+### Inspecting recovered RCS history
+
+[The RCS recovery utility](contrib/rcs/README.md) imports backup and
+release trees, compares their file histories and records reviewed parent
+links in a bare Git repository.
+
+With `--rcs-history` and `--git PATH`, the `rcs_history` tool reads the
+evidence tag of a recovered repository. For example, a first call on
+`/srv/git/proj.git` can give `{"repo":"proj","section":"sources"}`, then
+`{"repo":"proj","section":"revisions","source":"freeze"}` reads the file
+revision map for the source named `freeze`. The `symbols` section reads
+that source's original per-file RCS symbol names. The other sections are
+`overlaps`, `conflicts`, `initial-matches`, `candidates`, `attestations`
+and `decisions`.
+The `offset` argument reads successive output windows within Git's 4 MiB
+capture limit. To search a larger revision map, use the regular `git` tool
+with a literal search pattern, for example:
+
+```json
+{"repo":"proj","command":"grep","options":["-F"],"pattern":"src/billing.c","revisions":["refs/tags/rcs-evidence"],"paths":["revisions/freeze.tsv"]}
+```
+
 ## Asking clang about C code
 
 With `--code REPO=FILE`, which can be repeated, or the list
@@ -3184,6 +3206,8 @@ Built-in tools ("tools", each in the member in parentheses):
                             of a work tree or a bare repository, named
                             by the last component of PATH less .git
                             (repeatable; tools.git.repositories)
+      --rcs-history         offer the rcs_history tool for RCS recovery
+                            evidence in --git repositories
       --git-timeout SECONDS
                             deadline of a git call, at which git gets
                             SIGTERM, and SIGKILL one second later

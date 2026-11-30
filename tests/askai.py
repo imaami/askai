@@ -808,7 +808,8 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "doc",
 # The member of the configuration file's member tools that sets each option
 # of a built-in tool: the object of the tool, and its name in that object.
 TOOL_MEMBERS = {"man": ("man", "enabled"), "git": ("git", "repositories"),
-                "git-timeout": ("git", "timeout"), "code": ("code", "compile-commands"),
+                "git-timeout": ("git", "timeout"), "rcs-history": ("git", "rcs-history"),
+                "code": ("code", "compile-commands"),
                 "code-unconfined": ("code", "unconfined"), "notes": ("notes", "directory"),
                 "client-jobs": ("jobs", "clients")}
 ROOT_MEMBERS = {"agent", "transcripts"}
@@ -9756,6 +9757,54 @@ orphan)
 *) exec /usr/bin/git "$@" ;;
 esac
 """
+
+
+def check_rcs_history(binary, up):
+    """The narrow read-only tool uses the tag independently of the checked-out branch."""
+    with tempfile.TemporaryDirectory() as d:
+        repo = f"{d}/proj"
+        os.mkdir(repo)
+
+        def sh(*args):
+            subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t",
+                            *args], check=True, capture_output=True)
+
+        sh("init", "-q", "-b", "main")
+        sh("commit", "-q", "--allow-empty", "-m", "original source tree")
+        sh("switch", "-q", "--orphan", "evidence")
+        os.mkdir(f"{repo}/revisions")
+        os.mkdir(f"{repo}/symbols")
+        sections = ["sources", "candidates", "decisions", "overlaps", "conflicts",
+                    "initial-matches", "attestations", "revisions/freeze", "symbols/freeze"]
+        for section in sections:
+            with open(f"{repo}/{section}.tsv", "w") as f:
+                f.write(f"{section}\tfrom the tagged commit\n")
+        sh("add", ".")
+        sh("commit", "-q", "-m", "recovery evidence")
+        sh("tag", "rcs-evidence")
+        sh("switch", "-q", "main")
+        sh("branch", "-D", "evidence")
+        sh("pack-refs", "--all")
+        with Askai(binary, "-u", up.url(), "--git", repo, "--rcs-history") as ai:
+            listed = ai.rpc("tools/list")[2]["result"]["tools"]
+            assert [tool["name"] for tool in listed] == ["ask_ai", "git", "rcs_history"], listed
+
+            def history(**args):
+                return ai.rpc("tools/call", {"name": "rcs_history", "arguments": args})[2]["result"]
+
+            for section in sections:
+                name, _, source = section.partition("/")
+                result = history(repo="proj", section=name, **({"source": source} if source else {}))
+                assert not result.get("isError") and text_of(result) == \
+                    f"{section}\tfrom the tagged commit\n", result
+            for args in (dict(repo="proj", section="revisions"), dict(repo="unknown", section="sources"),
+                         dict(repo="proj", section="sources", offset=-1),
+                         dict(repo="proj", section="revisions", source="absent"),
+                         dict(repo="proj", section="sources", source="freeze"),
+                         dict(repo="proj", section="revisions", source="../sources"),
+                         dict(repo="proj", section="invalid"), dict(repo="proj", section="sources", paths=[])):
+                assert history(**args).get("isError"), args
+    print("RCS recovery evidence tools: PASS")
 
 
 def check_git(binary, up):
@@ -22814,7 +22863,7 @@ def main():
                       check_metrics,
                       check_memory, check_lookups, check_jobs, check_streaming,
                       check_scheduler, check_breaker, check_slots, check_progress,
-                      check_man, check_git, check_git_scope, check_git_read, check_code,
+                      check_man, check_git, check_rcs_history, check_git_scope, check_git_read, check_code,
                       check_turns,
                       check_findings, check_findings_expand, check_findings_cases,
                       check_notes, check_shared_notes,

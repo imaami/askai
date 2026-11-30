@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Import one read-only collection of ,v masters. The three output paths must be new.
+# RCS_VERIFY_BLOBS=1 compares every mapped revision with GNU co -kb.
+set -e -o pipefail
+export LC_ALL=C TZ=UTC
+unset RCSINIT GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_OBJECT_DIRECTORY \
+	GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_INDEX_FILE GIT_NAMESPACE
+
+die() { printf 'import-rcs: %s\n' "$*" >&2; exit 1; }
+[[ $# == 4 ]] || die 'usage: import-rcs /source /new/bare.git /new/revisions.tsv /new/symbols.tsv'
+for arg; do
+	[[ $arg == /* && $arg != *[$'\n\r\t']* ]] || die 'expected absolute paths without tabs or line breaks'
+done
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+for output in "$2" "$3" "$4"; do
+	[[ ! -e $output && ! -L $output ]] || die "output exists: $output"
+done
+source_dir=$(realpath -e -- "$1")
+repo=$(realpath -m -- "$2")
+report=$(realpath -m -- "$3")
+symbols=$(realpath -m -- "$4")
+[[ -d $source_dir ]] || die "not a directory: $1"
+for output in "$repo" "$report" "$symbols"; do
+	[[ $output != "$source_dir" && $output != "${source_dir%/}/"* ]] ||
+		die 'place all outputs outside the source directory'
+done
+for output in "$report" "$symbols"; do
+	[[ $repo != "$output" && $output != "$repo/"* ]] || die 'outputs must be separate'
+done
+[[ $report != "$symbols" ]] || die 'outputs must be separate'
+[[ ${RCS_VERIFY_BLOBS:-0} =~ ^[01]$ ]] || die 'RCS_VERIFY_BLOBS must be 0 or 1'
+
+version=$(cvs-fast-export -V 2>&1) || die 'cannot run cvs-fast-export'
+# In 1.x, -s . pins the output root to the input working directory.
+# In 2.x, a revisionless master at an absolute path forces the common
+# directory prefix of the relative input paths to be empty. It emits no data.
+case $version in
+	*'version 1.'*) options=(-s . -t 0); legacy=1 ;;
+	*' 2.'*) options=(); legacy=0 ;;
+	*) die "unsupported exporter version: $version" ;;
+esac
+mkdir -- "$repo"
+work= temporary= symbolstmp= complete=0
+cleanup() {
+	if ((complete)); then
+		rm -rf -- "$work"
+	else
+		[[ ! $temporary || ! $temporary -ef $report ]] || rm -f -- "$report"
+		[[ ! $symbolstmp || ! $symbolstmp -ef $symbols ]] || rm -f -- "$symbols"
+		rm -rf -- "$repo"
+	fi
+	[[ ! $temporary ]] || rm -f -- "$temporary"
+	[[ ! $symbolstmp ]] || rm -f -- "$symbolstmp"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+work=$(mktemp -d -- "$repo/.rcs-import.XXXXXXXX")
+temporary=$(mktemp -- "$report.XXXXXXXX")
+symbolstmp=$(mktemp -- "$symbols.XXXXXXXX")
+cd -- "$source_dir"
+
+find . \( -type l \( -name '*,v' -o -name RCS -o -name Attic \) \
+	-fprintf /dev/stderr 'import-rcs: skipped symbolic link %p; stage its target if it holds project history\n' \) -o \
+	\( -type f -name '*,v' -print0 \) | sort -z > "$work/files"
+: > "$work/aliases"
+[[ -s $work/files ]] || die "no ,v masters in $source_dir"
+declare -A master_for
+view=
+filter=(cat)
+while IFS= read -r -d '' archive; do
+	case $archive in
+		*[$'\n\r\t']*) die "unsupported tab or line break in archive name: $archive" ;;
+	esac
+	path=/${archive#./}
+	path=${path%,v}
+	while [[ $path == */RCS/* || $path == */Attic/* ]]; do
+		path=${path//\/RCS\//\/}
+		path=${path//\/Attic\//\/}
+	done
+	path=${path#/}
+	[[ -n $path && $path != */ ]] || die "empty output filename: $archive"
+	[[ ${path##*/} != .cvsignore ]] || view=$work/masters
+	[[ ! ${master_for["$path"]+yes} ]] || die "two masters map to $path"
+	master_for["$path"]=$archive
+	printf '%s\t%s\n' "$archive" "$path"
+done < "$work/files" > "$work/names"
+
+# CVS-specific ignore rewriting would corrupt an ordinary RCS .cvsignore.
+# Give those masters neutral names in a private input view. Keep the others
+# at their original paths, including any independently versioned .gitignore.
+if [[ $view ]]; then
+	mkdir -- "$view"
+	filter=(python3 "$here/restore-paths.py" "$work/aliases")
+fi
+while IFS=$'\t' read -r archive path; do
+	relative=${archive#./}
+	if [[ $view ]]; then
+		if [[ ${path##*/} == .cvsignore ]]; then
+			digest=$(printf %s "$path" | sha256sum)
+			alias=rcs-import-${digest%% *}
+			while [[ ${master_for["$alias"]+yes} || -e "$source_dir/$alias,v" || -L "$source_dir/$alias,v" || -L "$view/$alias,v" ]]; do alias+=x; done
+			printf '%s\t%s\n' "$alias" "$path" >> "$work/aliases"
+			relative=$alias,v
+			ln -s -- "$source_dir/$archive" "$view/$relative"
+		else
+			top=${relative%%/*}
+			[[ -L $view/$top ]] || ln -s -- "$source_dir/$top" "$view/$top"
+		fi
+	fi
+	if ((legacy)); then printf './%s\n' "$relative"; else printf '%s\n' "$relative"; fi
+done < "$work/names" > "$work/input"
+if ((!legacy)); then
+	printf 'head ;\naccess ;\nsymbols ;\nlocks ; strict;\ncomment @# @;\n\ndesc\n@@\n' > "$work/root,v"
+	printf '%s\n' "$work/root,v" >> "$work/input"
+fi
+# -P permits explicitly enumerated paths containing the substring CVSROOT.
+# -N suppresses the CVS default .gitignore. --done rejects truncated output.
+git init --bare --quiet --initial-branch=master --template= "$repo"
+(cd -- "${view:-$source_dir}" && cvs-fast-export -P -N "${options[@]}" -R "$work/revmap" < "$work/input") |
+	"${filter[@]}" |
+	git -C "$repo" fast-import --done --quiet --export-marks="$work/marks"
+[[ -s $work/revmap && -s $work/marks ]] || die 'export yielded no mapped revisions'
+xargs -0 -r rlog -h < "$work/files" > "$work/headers"
+awk -f "$here/symbols-rcs.awk" "$work/names" "$work/headers" > "$symbolstmp"
+
+# Split the exporter's space-separated records from the right: filenames can
+# contain spaces. Count independent RCS header revisions, including dead and
+# content-no-op revisions that some versions of the exporter omit from -R.
+awk '
+	function fail(s) { print "import-rcs: " s > "/dev/stderr"; bad=1; exit 1 }
+	FILENAME==ARGV[1] {
+		split($0, pair, "\t"); names[pair[1]]=pair[2]; source[pair[2]]=pair[1]; next
+	}
+	FILENAME==ARGV[2] {
+		if ($0 ~ /^RCS file: /) {
+			archive=substr($0,11)
+			if (!(archive in names)) fail("unexpected rlog archive: " archive)
+		} else if ($0 ~ /^total revisions: [0-9]+$/) expected[names[archive]]=$3
+		next
+	}
+	FILENAME==ARGV[3] { marks[$1]=$2; next }
+	FILENAME==ARGV[4] { split($0, pair, "\t"); original[pair[1]]=pair[2]; next }
+	{
+		if (!match($0, / [0-9]+(\.[0-9]+)+ :[0-9]+$/)) fail("malformed revision mapping: " $0)
+		path=substr($0,1,RSTART-1); split(substr($0,RSTART+1), fields, " ")
+		if (path in original) path=original[path]
+		rev=fields[1]; oid=marks[fields[2]]
+		if (!(path in source)) fail("unexpected mapped path: " path)
+		if (oid !~ /^[0-9a-f]+$/ || (length(oid)!=40 && length(oid)!=64)) fail("missing mark: " $0)
+		if (!seen[path SUBSEP rev]++) count[path]++
+		print path "\t" rev "\t" oid
+	}
+	END {
+		if (bad) exit 1
+		for (path in source) {
+			if (!(path in expected)) fail("missing RCS revision count for " source[path])
+			if (count[path]+0 != expected[path]+0)
+				printf "import-rcs: %s: mapped %d of %d RCS revisions; review dead, omitted or synthetic revisions\n", source[path], count[path], expected[path] > "/dev/stderr"
+		}
+	}
+' "$work/names" "$work/headers" "$work/marks" "$work/aliases" "$work/revmap" > "$work/mapped"
+
+# Check every exported file mapping, even with expensive byte checks disabled.
+hashes=/dev/null
+[[ ${RCS_VERIFY_BLOBS:-0} == 0 ]] || hashes=$work/blobs
+awk -F '\t' '{print $3 ":" $1}' "$work/mapped" |
+	git -C "$repo" cat-file --batch-check='%(objecttype) %(objectname)' |
+	awk '
+		/^blob [0-9a-f]+$/ {print $2; next}
+		{print "import-rcs: invalid blob mapping: " $0 > "/dev/stderr"; failed=1}
+		END {exit failed}
+	' > "$hashes"
+if [[ ${RCS_VERIFY_BLOBS:-0} == 1 ]]; then
+	while IFS=$'\t' read -r path rev oid; do
+		actual=$(co -q -kb "-p$rev" "${master_for["$path"]}" | git -C "$repo" hash-object --stdin)
+		IFS= read -r expected <&3 || die 'incomplete Git blob list'
+		[[ $actual == "$expected" ]] || die "$path revision $rev differs at Git commit $oid"
+	done < "$work/mapped" 3< "$hashes"
+fi
+printf 'path\trev\tcommit\n' > "$temporary"
+cat -- "$work/mapped" >> "$temporary"
+ln -T -- "$temporary" "$report"
+ln -T -- "$symbolstmp" "$symbols"
+complete=1

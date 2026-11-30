@@ -499,18 +499,21 @@ git_destroy (struct git **p_git)
 	free(git);
 }
 
-/* Returns the definition of the git tool. @p service is the struct git,
- * and the definition lists the names of its repositories. Returns nullptr
- * if out of memory.
- */
+/* The configured repository names for the input schemas of the git tools. */
 static struct json_object *
-git_definition (void const *service)
+git_repo_names (struct git const *git)
 {
-	struct git const *git = service;
-	static_assert(OPTIONS == 16 && REVISIONS == 4 && PATHS == 32, "the description says");
 	struct json_object *repos = json_object_new_array();
 	for (size_t i = 0; repos && i < git->n; ++i)
 		repos = jb_push_or_free(repos, jb_string(git->repo[i].name));
+	return repos;
+}
+
+/* Returns the definition of the git tool. */
+static struct json_object *
+git_definition (void const *service)
+{
+	static_assert(OPTIONS == 16 && REVISIONS == 4 && PATHS == 32, "the description says");
 	struct json_object *cmds = schema_names(git_command_names, array_size(git_command_names));
 	struct cstr_view const required[] = { CSTR_VIEW("repo") };
 	return jb_object(
@@ -539,7 +542,7 @@ git_definition (void const *service)
 			"\"todo\", \"HEAD~1\", \"--\", \"src/\"]}."),
 		"inputSchema", schema_object(
 			jb_object(
-				"repo", schema_enum(repos, nullptr),
+				"repo", schema_enum(git_repo_names(service), nullptr),
 				"command", schema_enum(cmds, nullptr),
 				"argv", schema_array(schema_property("string", nullptr), ARGV,
 					"The words of a git command line after git: the command, "
@@ -2409,12 +2412,110 @@ git_start (struct mcp_slot    *slot,
 		git_call_advance(call, slot);
 }
 
+/* Evidence files published at the rcs-evidence tag by the RCS importer. */
+static struct cstr_view const git_history_sections[] = {
+	CSTR_VIEW_INIT("sources"), CSTR_VIEW_INIT("candidates"), CSTR_VIEW_INIT("decisions"),
+	CSTR_VIEW_INIT("overlaps"), CSTR_VIEW_INIT("conflicts"), CSTR_VIEW_INIT("initial-matches"),
+	CSTR_VIEW_INIT("attestations"), CSTR_VIEW_INIT("revisions"), CSTR_VIEW_INIT("symbols"),
+};
+
+static struct json_object *
+git_history_definition (void const *service)
+{
+	static struct cstr_view const required[] = { CSTR_VIEW_INIT("repo"), CSTR_VIEW_INIT("section") };
+	return jb_object(
+		"name", json_object_new_string("rcs_history"),
+		"description", json_object_new_string(
+			"Read a TSV evidence table from an RCS recovery. Start with sources for the "
+			"source names. Compare candidates, overlaps, conflicts and initial-matches "
+			"with decisions and external freeze attestations to inspect the reconstructed ancestry. "
+			"Select revisions "
+			"or symbols with a source name for its file revision map or RCS symbol names. "
+			"Git captures up to 4 MiB per table. "
+			"Use git grep against the rcs-evidence tag to search the complete table."),
+		"inputSchema", schema_object(jb_object(
+			"repo", schema_enum(git_repo_names(service), nullptr),
+			"section", schema_enum(schema_names(git_history_sections,
+			                                    array_size(git_history_sections)), nullptr),
+			"source", schema_property("string", "The source name from sources, required "
+			                          "for revisions and symbols."),
+			"offset", schema_count(0, TOOL_OFFSET_ABOUT),
+			nullptr), required, array_size(required)),
+		"annotations", jb_object("readOnlyHint", json_object_new_boolean(1),
+		                         "openWorldHint", json_object_new_boolean(0), nullptr),
+		nullptr);
+}
+
+/* Translate an evidence selection into an ordinary authorized git show. All
+ * paths are relative to the tagged evidence tree. git_start() copies the
+ * arguments that the child needs after its first park.
+ */
+static void
+git_history_start (struct mcp_slot    *slot,
+                   struct json_object *args)
+{
+	enum { REPO, SECTION, SOURCE, OFFSET };
+	static struct cstr_view const names[] = {
+		[REPO] = CSTR_VIEW_INIT("repo"), [SECTION] = CSTR_VIEW_INIT("section"),
+		[SOURCE] = CSTR_VIEW_INIT("source"), [OFFSET] = CSTR_VIEW_INIT("offset"),
+	};
+	struct json_object *of[array_size(names)] = {};
+	struct cstr_view other = {};
+	uint64_t seen;
+	if (jb_args(args, names, array_size(names), UINT64_MAX, of, &seen, &other)) {
+		mcp_slot_tellf(slot, TOOL_FAILED, "%.*s is not an argument of rcs_history.",
+		               (int)other.len, other.data);
+		return;
+	}
+	struct cstr_view const section = jb_view(of[SECTION]);
+	if (cstr_view_index(git_history_sections, array_size(git_history_sections), section) ==
+	    array_size(git_history_sections)) {
+		mcp_slot_tell(slot, CSTR_VIEW("Give one of the listed evidence sections."), TOOL_FAILED);
+		return;
+	}
+	bool const per_source = cstr_view_equal(section, CSTR_VIEW("revisions")) ||
+	                        cstr_view_equal(section, CSTR_VIEW("symbols"));
+	struct cstr_view const source = jb_text(of[SOURCE], 1, 64, UTIL_ALNUM "_-");
+	if (per_source && (!source.data || *source.data == '-' || *source.data == '_')) {
+		mcp_slot_tell(slot, CSTR_VIEW("Give a source name from the sources table."),
+		              TOOL_FAILED);
+		return;
+	}
+	if (!per_source && (seen >> SOURCE & 1)) {
+		mcp_slot_tell(slot, CSTR_VIEW("Only revisions and symbols take a source name."), TOOL_FAILED);
+		return;
+	}
+
+	char path[sizeof "refs/tags/rcs-evidence:revisions/.tsv" + 64];
+	struct cstr_view const revision = util_format_view(path, sizeof path,
+		"refs/tags/rcs-evidence:%s%s%s.tsv", section.data, per_source ? "/" : "",
+		per_source ? source.data : "");
+	struct json_object *show = jb_object("command", json_object_new_string("show"),
+	                                    "revisions", jb_list(jb_string(revision)), nullptr);
+	if (of[REPO])
+		show = jb_set_or_free(show, "repo", json_object_get(of[REPO]));
+	if (of[OFFSET])
+		show = jb_set_or_free(show, "offset", json_object_get(of[OFFSET]));
+	if (show)
+		git_start(slot, show);
+	else
+		mcp_slot_fail(slot, ENOMEM);
+	json_object_put(show);
+}
+
 struct plugin const git_plugin = {
-	.tools = {{
+	.tools[GIT_TOOL_COMMAND] = {
 		.definition = git_definition,
 		.start = git_start,
 		.step = git_step,
 		.drop = git_drop,
 		.flags = TOOL_LENT | TOOL_PAGED | TOOL_DETACH | TOOL_STREAM
-	}}
+	},
+	.tools[GIT_TOOL_HISTORY] = {
+		.definition = git_history_definition,
+		.start = git_history_start,
+		.step = git_step,
+		.drop = git_drop,
+		.flags = TOOL_LENT | TOOL_PAGED | TOOL_DETACH | TOOL_STREAM
+	}
 };
