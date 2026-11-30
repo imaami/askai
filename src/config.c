@@ -477,6 +477,10 @@ enum config_arg : uint8_t {
           "of a work tree or a bare repository, named" NL                                               \
           "by the last component of PATH less .git" NL                                                  \
           "(repeatable; tools.git.repositories)")                                                       \
+        X(flag,    RCS_HISTORY,      "rcs-history",      ,    TOOLS("git.rcs-history"), NONE, "",       \
+          "offer the rcs_history tool for RCS recovery" NL                                              \
+          "evidence in --git repositories",                                                             \
+          CFG_RCS_HISTORY)                                                                              \
         X(seconds, GIT_TIMEOUT,      "git-timeout",      ,    TOOLS("git.timeout"), ONE, "SECONDS",     \
           "deadline of a git call, at which git gets" NL                                                \
           "SIGTERM, and SIGKILL one second later" NL                                                    \
@@ -1648,6 +1652,8 @@ config_git_repo (char const *path)
 static int
 config_check_gits (struct config *cfg)
 {
+	if (!cfg->n_gits && flag_any(cfg->flags, CFG_RCS_HISTORY))
+		return config_complain(cfg, nullptr, "--rcs-history needs --git PATH");
 	for (size_t i = 0; i < cfg->n_gits; ++i) {
 		char const *path = cfg->gits[i];
 		struct cstr_view const name = git_run_name(path);

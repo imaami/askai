@@ -77,6 +77,9 @@ enum config_flag {
 
 	/** run --auth-command, then exit */
 	CFG_AUTH_LOGIN = FLAG_OWN(14),
+
+	/** offer rcs_history in the repositories of --git */
+	CFG_RCS_HISTORY = FLAG_OWN(15),
 };
 
 /**

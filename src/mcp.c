@@ -235,6 +235,7 @@ enum mcp_kind : uint32_t {
 	KIND_MAN,
 	KIND_TASK,
 	KIND_GIT,
+	KIND_RCS_HISTORY,
 	KIND_CODE,
 	KIND_NOTES,
 	KIND_COMPACT,
@@ -284,7 +285,7 @@ enum mcp_trace : uint8_t {
 struct mcp_row {
 	struct tool_kind     kind;      /* the functions of the tool, if askai
 	                                   implements the tool itself */
-	struct plugin const *plugin;    /* the built-in plugin whose only tool
+	struct plugin const *plugin;    /* the built-in plugin whose tool
 	                                   this is, or nullptr */
 	tool_definition_fn  *upstream;  /* the definition for the turns, if it
 	                                   differs from the one that clients
@@ -292,9 +293,8 @@ struct mcp_row {
 	char const          *sized;     /* the argument whose size the log
 	                                   shows instead of its value */
 	char const          *option;    /* the option that turns the tool on,
-	                                   for the log. It is nullptr for
-	                                   compact and the test aid, which the
-	                                   log leaves out while they are off. */
+	                                   for the log, or nullptr to omit a tool
+	                                   while it is off. */
 	struct cstr_view     name;      /* the name; name.data is nullptr for
 	                                   the ask tool, whose name comes from
 	                                   the configuration */
@@ -304,9 +304,8 @@ struct mcp_row {
 	                                   uses the flags of its kind. */
 	uint16_t             metric;    /* enum metrics_lent: the row of the
 	                                   tool in the metrics of the turns */
-	uint32_t             trace;     /* enum mcp_trace: what the trace shows
-	                                   of the calls. The three enums are
-	                                   widened to fill 8 bytes. */
+	uint16_t             trace;     /* enum mcp_trace: what the trace shows */
+	uint16_t             kind_index; /* index in plugin->tools */
 };
 
 /* The texts of a tool that askai offers. listed is its definition as
@@ -8468,6 +8467,8 @@ static struct mcp_row const mcp_rows[KINDS] = {
 	                      N("test_task"), LEND_NEVER, LENT_NONE },
 	[KIND_GIT]        = { .plugin = &git_plugin, N("git"), .metric = LENT_GIT,
 	                      .option = "--git PATH" },
+	[KIND_RCS_HISTORY] = { .plugin = &git_plugin, N("rcs_history"), .metric = LENT_RCS_HISTORY,
+	                       .kind_index = GIT_TOOL_HISTORY },
 	[KIND_CODE]       = { .plugin = &code_plugin, N("code"), .metric = LENT_CODE,
 	                      .option = "--code REPO=FILE" },
 	[KIND_NOTES]      = { .plugin = &notes_tool_plugin,
@@ -8625,6 +8626,7 @@ mcp_offered_clients (struct config const *cfg)
 	       (flag_any(cfg->flags, CFG_TEST_TASK) ? 1u << KIND_TASK : 0) |
 	       (cfg->n_gits ? 1u << KIND_GIT : 0) | (cfg->notes ? KINDS_NOTES : 0) |
 	       (flag_any(cfg->flags, CFG_CODE) ? 1u << KIND_CODE : 0) |
+	       (flag_any(cfg->flags, CFG_RCS_HISTORY) ? 1u << KIND_RCS_HISTORY : 0) |
 	       (flag_any(cfg->flags, CFG_CLIENT_JOBS) ? KINDS_AGENDA : 0);
 }
 
@@ -8651,7 +8653,7 @@ mcp_register (struct registry     *reg,
 		 * plugins. */
 		if (row->plugin) {
 			plugin = row->plugin;
-			tool.kind = plugin->tools;
+			tool.kind = &plugin->tools[row->kind_index];
 		}
 		int e = registry_add(reg, plugin, &tool,
 		                     granted >> k & 1 ? REGISTRY_GRANTED : 0);
@@ -8689,7 +8691,8 @@ mcp_report_own (struct registry const *reg,
 	int width = 0;
 	for (enum mcp_kind k = 0; k < KIND_NONE; ++k) {
 		names[k] = mcp_rows[k].name.data ? mcp_rows[k].name : ask;
-		width = (int)names[k].len > width ? (int)names[k].len : width;
+		if ((on >> k & 1) || mcp_rows[k].option)
+			width = (int)names[k].len > width ? (int)names[k].len : width;
 	}
 	LOG_ALL(LOG_INFO, "built-in tools for clients:");
 	for (enum mcp_kind k = 0; k < KIND_NONE; ++k) {
