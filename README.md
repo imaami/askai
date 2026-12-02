@@ -2444,6 +2444,7 @@ The output of an action is its result alone, as the output of a calculator:
 | `number` | the number of the step `first` in the base `base`, 16 by default, such as `0x1b` |
 | `profile` | a name and a value on a line, for the steps of the output: `low`, `first`, `steps`, `stop`, `halvings`, the sum of each count, `start_bits`, `start_ones`, `start_groups`, `end_bits`, `end_ones`, `end_groups`, `peak_bits`, `peak_step`, `descent`, `tame` and `protected` |
 | `chains` | a line for each kind and length of a chain in the numbers of the steps: `bottom` or `inner`, `c` if a carry enters the chain and `-` if none does, the length, and the count of those chains, with a tab between two |
+| `sweep` | a line for each record of `stat` over `count` odd numbers from `n` on: the number and its value, with a tab between them |
 | `cylinders` | a line for each leaf of the tree of `word`: the numbers whose sequence starts with the steps of a word, and whether the number after those steps is less |
 | `levels` | a line for each number of steps after `word`: the count of the open words of that many steps, and the share of their classes among the odd numbers |
 
@@ -2551,6 +2552,34 @@ each length in the numbers of the steps: the chain at the low end of a
 number (`bottom`), which the + 1 enters, and the chains above it (`inner`).
 A bottom chain of k groups makes 2k halvings, or 2k + 1 if a longer group is
 one 0 bit above the chain.
+
+`sweep` computes a value, `stat`, for each number of a range of odd
+numbers: `count` of them from `n` on, from `n + 1` if `n` is even, or from
+a pseudorandom number. The values are:
+
+- `steps`: the steps of the sequence of the number.
+- `descent`: the first step whose number is less than the number, 0 for 1.
+- `peak`: the largest number of the sequence.
+- `tame`, `protected`: the first steps of the sequence that are tame and
+  protected, as `profile` counts them, with `spacing` for `protected`.
+
+It prints a line for each record: the first number of the range, and each
+number whose value is over the values of all the numbers before it. A line
+is the number and the value in decimal, with a tab between them, and
+`first` skips records. A sequence is computed as far as its value needs:
+to 1 for `steps` and `peak`, to the descent, and to the step that ends
+`tame` or `protected`. The 500000 odd numbers under 1000000 take 0.6
+seconds for `steps` and `peak`, and 0.06 seconds for the other values.
+Their last records are:
+
+- `steps`: 837799, 195 steps.
+- `peak`: 704511, which reaches 18997161173.
+- `descent`: 626331, first less after 111 steps.
+- `tame`: 256681, 23 tame steps. The paper collatz_168 lists no number
+  under 400000 with more.
+- `protected`: 212649, 32 protected steps.
+
+`count` is 1 by default and at most 1000000000.
 
 `cylinders` is about the numbers whose sequence starts with a word. A word
 is the halvings of the first steps of a sequence: the sequence of 27 starts

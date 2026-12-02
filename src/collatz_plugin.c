@@ -44,6 +44,9 @@
  * - chains: a line for each kind and length of a chain that the numbers of
  *   the steps contain, with the count of those chains
  *   (collatz_plugin_call_chains()).
+ * - sweep: a line for each record of the argument stat over the sequences
+ *   of a range of odd numbers: the number and its value
+ *   (collatz_plugin_call_record()).
  * - cylinders: a line for each leaf of the tree of a word, which
  *   src/collatz_word.h defines (collatz_plugin_call_leaf()).
  * - levels: a line for each level of the tree of a word: the count and the
@@ -79,8 +82,9 @@
  * collatz_plugin_call_leaves() and collatz_plugin_call_levels(). The
  * memory of a call is one struct collatz_plugin_call, and for rows and
  * images the two rows, for chains the counts of the chains, for profile
- * the tape (src/collatz_tape.h), for cylinders and levels the tree, and
- * for levels the counts of the open words. The
+ * and sweep the tape (src/collatz_tape.h), for sweep its state, for
+ * cylinders and levels the tree, and for levels the counts of the open
+ * words. The
  * plugin defines no options and creates no instances. check_collatz
  * (tests/askai.py) runs it.
  */
@@ -138,6 +142,8 @@ enum {
 	COLLATZ_PLUGIN_WIDTH   = LOOP_STEP_COPY / 8 - 2,
 	/* the spacing of protected words, at most (collatz_tape.h) */
 	COLLATZ_PLUGIN_SPACING = 1 << 16,
+	/* the numbers of a sweep, at most */
+	COLLATZ_PLUGIN_RANGE   = 1000000000,
 	/* the first leaf of the output of cylinders, at most: the call
 	 * passes the leaves before it one by one, a thousand million of
 	 * them in about 20 seconds */
@@ -167,7 +173,8 @@ static_assert(COLLATZ_PLUGIN_LIMBS - COLLATZ_WORD_LIMBS >= 0
  * COLLATZ_PLUGIN_LONGEST bits, before the cap is too long. */
 static_assert(((COLLATZ_PLUGIN_LONGEST + 1) * 100 / 33 + 1) * 5 / 4 + 3
               <= COLLATZ_TAPE_BITS && COLLATZ_PLUGIN_SPACING == 65536
-              && COLLATZ_PLUGIN_BASE == 36,
+              && COLLATZ_PLUGIN_BASE == 36
+              && COLLATZ_PLUGIN_RANGE == 1000000000,
               "the cap of the tame start of a tape, and the texts");
 
 /* The arguments of the tool: X(ID, name). */
@@ -189,6 +196,7 @@ static_assert(((COLLATZ_PLUGIN_LONGEST + 1) * 100 / 33 + 1) * 5 / 4 + 3
         X(COLUMNS, "columns")      \
         X(SPACING, "spacing")      \
         X(BASE,   "base")          \
+        X(STAT,   "stat")          \
         X(OFFSET, "offset")
 
 #define COLLATZ_PLUGIN_ARG_ENUM(id, ...) COLLATZ_PLUGIN_ARG_##id,
@@ -210,7 +218,7 @@ enum : uint32_t {
 	COLLATZ_PLUGIN_COMMON   = A(ACTION) | A(FIRST) | A(OFFSET),
 	/* The arguments that a call of an action of a sequence can contain
 	 * beside its number. */
-	COLLATZ_PLUGIN_SEQUENCE = A(LOW) | A(TRIPLE),
+	COLLATZ_PLUGIN_SEQUENCE = A(LOW),
 	/* The arguments of a pseudorandom number, in place of n. */
 	COLLATZ_PLUGIN_RANDOM   = A(BITS) | A(SEED) | A(RUNS),
 	/* The arguments whose values are true or false. */
@@ -219,19 +227,27 @@ enum : uint32_t {
 
 /* The actions of the tool: X(ID, name, more). more is the arguments that
  * a call of the action can contain beside COLLATZ_PLUGIN_COMMON. A(N) in
- * more is an action of a sequence: a call contains the number of the
- * sequence, as n or as the arguments of a pseudorandom number, and can
- * contain COLLATZ_PLUGIN_SEQUENCE.
+ * more is an action of sequences: a call contains a number, as n or as the
+ * arguments of a pseudorandom number, and can contain
+ * COLLATZ_PLUGIN_SEQUENCE. The number of a call of sweep is the first
+ * number of its range.
  */
 #define COLLATZ_PLUGIN_ACTION_LIST(X)                              \
-        X(SUMS,      "sums",      A(N) | A(STEPS))                 \
-        X(TABLE,     "table",     A(N) | A(STEPS) | A(COLUMNS))    \
-        X(GROUPS,    "groups",    A(N) | A(STEPS) | A(ABS))        \
-        X(ROWS,      "rows",      A(N) | A(STEPS) | A(ABS))        \
-        X(IMAGES,    "images",    A(N) | A(STEPS) | A(ABS))        \
-        X(NUMBER,    "number",    A(N) | A(BASE))                  \
-        X(PROFILE,   "profile",   A(N) | A(STEPS) | A(SPACING))    \
-        X(CHAINS,    "chains",    A(N) | A(STEPS))                 \
+        X(SUMS,      "sums",      A(N) | A(TRIPLE) | A(STEPS))     \
+        X(TABLE,     "table",     A(N) | A(TRIPLE) | A(STEPS)      \
+                                  | A(COLUMNS))                    \
+        X(GROUPS,    "groups",    A(N) | A(TRIPLE) | A(STEPS)      \
+                                  | A(ABS))                        \
+        X(ROWS,      "rows",      A(N) | A(TRIPLE) | A(STEPS)      \
+                                  | A(ABS))                        \
+        X(IMAGES,    "images",    A(N) | A(TRIPLE) | A(STEPS)      \
+                                  | A(ABS))                        \
+        X(NUMBER,    "number",    A(N) | A(TRIPLE) | A(BASE))      \
+        X(PROFILE,   "profile",   A(N) | A(TRIPLE) | A(STEPS)      \
+                                  | A(SPACING))                    \
+        X(CHAINS,    "chains",    A(N) | A(TRIPLE) | A(STEPS))     \
+        X(SWEEP,     "sweep",     A(N) | A(COUNT) | A(STAT)        \
+                                  | A(SPACING))                    \
         X(CYLINDERS, "cylinders", A(WORD) | A(REPEAT) | A(DEPTH)   \
                                   | A(COUNT))                      \
         X(LEVELS,    "levels",    A(WORD) | A(REPEAT) | A(DEPTH)   \
@@ -291,6 +307,25 @@ enum {
 	COLLATZ_PLUGIN_CHAIN_PLAIN = 1,  /* bit: no carry enters */
 	COLLATZ_PLUGIN_CHAIN_INNER = 2,  /* bit: above the low end */
 	COLLATZ_PLUGIN_CHAIN_KINDS = 4,
+};
+
+/* The values of a number for sweep: X(ID, name). */
+#define COLLATZ_PLUGIN_STAT_LIST(X) \
+        X(STEPS,     "steps")       \
+        X(DESCENT,   "descent")     \
+        X(PEAK,      "peak")        \
+        X(TAME,      "tame")        \
+        X(PROTECTED, "protected")
+
+#define COLLATZ_PLUGIN_STAT_ENUM(id, ...) COLLATZ_PLUGIN_STAT_##id,
+enum collatz_plugin_stat : uint64_t {
+	COLLATZ_PLUGIN_STAT_LIST(COLLATZ_PLUGIN_STAT_ENUM)
+	COLLATZ_PLUGIN_STATS,
+};
+#undef COLLATZ_PLUGIN_STAT_ENUM
+
+static struct cstr_view const collatz_plugin_stat_names[] = {
+	COLLATZ_PLUGIN_STAT_LIST(XL_VIEW)
 };
 
 /* Writes @p n in decimal and a tab into the bytes before @p end. Returns
@@ -722,8 +757,26 @@ enum collatz_plugin_phase : uint32_t {
 	COLLATZ_PLUGIN_PHASE_LEAVES,
 	/* for levels: appends the line of each level of the tree */
 	COLLATZ_PLUGIN_PHASE_LEVELS,
+	/* for sweep: the steps of the sequence of each number of the range,
+	 * and the line of each record */
+	COLLATZ_PLUGIN_PHASE_SWEEP,
 	/* the output is complete */
 	COLLATZ_PLUGIN_PHASE_DONE,
+};
+
+/* The state of a call of sweep: the scan of its range. The number of the
+ * range whose sequence the call computes is in copy of the call.
+ */
+struct collatz_plugin_scan {
+	/* The numbers of the range whose value is not known, that number
+	 * among them. */
+	uint64_t                 left;
+	uint64_t                 found;      /* records so far */
+	uint64_t                 best;       /* the value of the last record */
+	mp_size_t                top_limbs;  /* limbs of top */
+	enum collatz_plugin_stat stat;
+	/* For peak: the value of the last record. */
+	mp_limb_t                top[COLLATZ_PLUGIN_LIMBS];
 };
 
 /* A call, from start() to drop(). The pointer that mcp_slot_own() returns
@@ -742,8 +795,11 @@ struct collatz_plugin_call {
 	struct collatz_word_tree   *tree;
 	/* For levels: the levels of tree. Else nullptr. */
 	struct collatz_word_levels *levels;
-	/* For profile: the tape of the steps of the output. Else nullptr. */
+	/* For profile: the tape of the steps of the output. For sweep: the
+	 * tape of the sequence of the number in copy. Else nullptr. */
 	struct collatz_tape        *tape;
+	/* For sweep: its state. Else nullptr. */
+	struct collatz_plugin_scan *scan;
 	/* The first step of the output, and the step after its last step.
 	 * For cylinders and levels, the first line and the line after the
 	 * last one, where the lines of the whole output are numbered from
@@ -757,12 +813,13 @@ struct collatz_plugin_call {
 	uint64_t                    written;  /* the bytes of the output */
 	/* The sums of the counts of the numbers of the steps of the output. */
 	uint64_t                    total[COLLATZ_TALLIES];
-	/* For profile: the step of the largest number of the output so far,
-	 * and the limbs of that number in peak. */
+	/* For profile and sweep: the step of the largest number of the output
+	 * so far, and the limbs of that number in peak. */
 	uint64_t                    peak_step;
 	mp_size_t                   peak_limbs;
-	/* For profile: the first step after from.t whose number is less than
-	 * the number at the place from, or UINT64_MAX before that step. */
+	/* For profile and sweep: the first step after from.t whose number is
+	 * less than the number at the place from, or UINT64_MAX before that
+	 * step. */
 	uint64_t                    descent;
 	struct collatz_step         s;        /* of n, in the phase print */
 	struct collatz_step         start;    /* of the number at the place
@@ -786,10 +843,10 @@ struct collatz_plugin_call {
 	mp_limb_t                   n[COLLATZ_PLUGIN_LIMBS];
 	/* The product of the last multiplication of n. */
 	mp_limb_t                   m[COLLATZ_PLUGIN_LIMBS];
-	/* For rows, images and profile: a copy of the number at the place
-	 * from. */
+	/* For rows, images, profile and sweep: a copy of the number at the
+	 * place from. */
 	mp_limb_t                   copy[COLLATZ_PLUGIN_LIMBS];
-	/* For profile: the largest number of the output so far. */
+	/* For profile and sweep: the largest number of the output so far. */
 	mp_limb_t                   peak[COLLATZ_PLUGIN_LIMBS];
 };
 
@@ -835,7 +892,8 @@ collatz_plugin_call_create (struct mcp_slot            *slot,
 }
 
 /* Frees the call @p *p_call with its rows, its counts of chains, its
- * tape, its levels and its tree, and sets @p *p_call to nullptr.
+ * tape, its scan, its levels and its tree, and sets @p *p_call to
+ * nullptr.
  */
 static void
 collatz_plugin_call_destroy (struct collatz_plugin_call **p_call)
@@ -850,6 +908,8 @@ collatz_plugin_call_destroy (struct collatz_plugin_call **p_call)
 	c->chains = nullptr;
 	free(c->tape);
 	c->tape = nullptr;
+	free(c->scan);
+	c->scan = nullptr;
 	collatz_word_levels_destroy(&c->levels);
 	free(c->tree);
 	c->tree = nullptr;
@@ -933,10 +993,11 @@ collatz_plugin_call_below (struct collatz_plugin_call *c,
  * @p n, a JSON integer or a string of a number. If @p low is not nullptr,
  * its bits are put below the number (collatz_plugin_call_below()). The
  * 0 bits at the low end of the number are removed, and c->low is their
- * count. Returns 0, EINVAL if @p n is no number from 1 or a JSON integer
- * over JB_UINT_MAX, ERANGE if @p n is longer than COLLATZ_PLUGIN_BITS
- * bits, ENAMETOOLONG if the text of @p n is over COLLATZ_PLUGIN_TEXT
- * bytes, or the error of @p low.
+ * count. For sweep, an even number is made odd by adding 1 instead: the
+ * first odd number from n on. Returns 0, EINVAL if @p n is no number from
+ * 1 or a JSON integer over JB_UINT_MAX, ERANGE if @p n is longer than
+ * COLLATZ_PLUGIN_BITS bits, ENAMETOOLONG if the text of @p n is over
+ * COLLATZ_PLUGIN_TEXT bytes, or the error of @p low.
  */
 static int
 collatz_plugin_call_read (struct collatz_plugin_call *c,
@@ -963,6 +1024,10 @@ collatz_plugin_call_read (struct collatz_plugin_call *c,
 		e = collatz_plugin_call_below(c, low);
 	if (e)
 		return e;
+	if (c->action == COLLATZ_PLUGIN_SWEEP) {
+		c->n[0] |= 1;
+		return 0;
+	}
 	c->low = mpn_scan1(c->n, 0);
 	c->at.limbs = collatz_shift(c->n, c->n, c->at.limbs, c->low);
 	return 0;
@@ -1687,35 +1752,191 @@ collatz_plugin_call_profile (struct collatz_plugin_call *c)
 	                        c->tape->spaced);
 }
 
-/* Returns a negative number, 0 or a positive number as the number of
- * @p c is less than, equal to or greater than the @p limbs limbs at
- * @p other.
+/* Returns a negative number, 0 or a positive number as the @p limbs limbs
+ * at @p n are less than, equal to or greater than the @p other_limbs limbs
+ * at @p other.
  */
 static int
-collatz_plugin_call_cmp (struct collatz_plugin_call const *c,
-                         mp_srcptr                         other,
-                         mp_size_t                         limbs)
+collatz_plugin_cmp (mp_srcptr n,
+                    mp_size_t limbs,
+                    mp_srcptr other,
+                    mp_size_t other_limbs)
 {
-	if (c->at.limbs != limbs)
-		return c->at.limbs < limbs ? -1 : 1;
-	return mpn_cmp(c->n, other, limbs);
+	if (limbs != other_limbs)
+		return limbs < other_limbs ? -1 : 1;
+	return mpn_cmp(n, other, limbs);
 }
 
-/* For profile: compares the number of @p c with the largest number of the
- * output so far in c->peak, and with the number of the first step of the
- * output in c->copy.
+/* For profile and sweep: compares the number of @p c with the largest
+ * number of the output so far in c->peak, and with the number of the
+ * first step of the output in c->copy.
  */
 static void
 collatz_plugin_call_compare (struct collatz_plugin_call *c)
 {
-	if (collatz_plugin_call_cmp(c, c->peak, c->peak_limbs) > 0) {
+	if (collatz_plugin_cmp(c->n, c->at.limbs, c->peak, c->peak_limbs) > 0) {
 		mpn_copyi(c->peak, c->n, c->at.limbs);
 		c->peak_limbs = c->at.limbs;
 		c->peak_step = c->at.t;
 	}
 	if (c->descent == UINT64_MAX
-	    && collatz_plugin_call_cmp(c, c->copy, c->from.limbs) < 0)
+	    && collatz_plugin_cmp(c->n, c->at.limbs, c->copy, c->from.limbs) < 0)
 		c->descent = c->at.t;
+}
+
+/* For sweep: returns true if the sequence of the number in c->copy is
+ * computed as far as its value needs: to the number 1, for descent to the
+ * first number under the first one, and for tame and protected to the step
+ * that ends them.
+ */
+static bool
+collatz_plugin_call_known (struct collatz_plugin_call const *c)
+{
+	struct collatz_tape const *const t = c->tape;
+	enum collatz_plugin_stat const stat = c->scan->stat;
+
+	return collatz_plugin_call_one(c)
+	       || (stat == COLLATZ_PLUGIN_STAT_DESCENT
+	           && c->descent != UINT64_MAX)
+	       || (stat == COLLATZ_PLUGIN_STAT_TAME && t->tame != t->steps)
+	       || (stat == COLLATZ_PLUGIN_STAT_PROTECTED
+	           && t->spaced != t->steps);
+}
+
+/* For sweep: makes the number of @p c the first number of a sequence, with
+ * a copy in c->copy, no step, the largest number so far, no descent and a
+ * tape of no steps.
+ */
+static void
+collatz_plugin_call_begin (struct collatz_plugin_call *c)
+{
+	mpn_copyi(c->copy, c->n, c->at.limbs);
+	mpn_copyi(c->peak, c->n, c->at.limbs);
+	c->from.limbs = c->at.limbs;
+	c->peak_limbs = c->at.limbs;
+	c->peak_step = 0;
+	c->at.t = 0;
+	c->descent = UINT64_MAX;
+	collatz_tape_rewind(c->tape);
+}
+
+/* For sweep: compares the value of the number in c->copy with the value of
+ * the last record, and appends the line of a new record: the number and
+ * the value in decimal, with a tab between them. The first number of the
+ * range is a record. The records before the argument first are counted
+ * and not appended.
+ */
+static void
+collatz_plugin_call_record (struct collatz_plugin_call *c)
+{
+	struct collatz_plugin_scan *const scan = c->scan;
+	uint64_t const value[] = {
+		[COLLATZ_PLUGIN_STAT_STEPS]     = c->at.t,
+		[COLLATZ_PLUGIN_STAT_DESCENT]   = c->descent == UINT64_MAX
+		                                  ? 0 : c->descent,
+		[COLLATZ_PLUGIN_STAT_PEAK]      = 0,
+		[COLLATZ_PLUGIN_STAT_TAME]      = c->tape->tame,
+		[COLLATZ_PLUGIN_STAT_PROTECTED] = c->tape->spaced,
+	};
+	static_assert(array_size(value) == COLLATZ_PLUGIN_STATS,
+	              "a value for each statistic");
+	bool const peak = scan->stat == COLLATZ_PLUGIN_STAT_PEAK;
+
+	if (scan->found
+	    && (peak ? collatz_plugin_cmp(c->peak, c->peak_limbs, scan->top,
+	                                  scan->top_limbs) <= 0
+	             : value[scan->stat] <= scan->best))
+		return;
+	if (peak) {
+		mpn_copyi(scan->top, c->peak, c->peak_limbs);
+		scan->top_limbs = c->peak_limbs;
+	}
+	scan->best = value[scan->stat];
+	if (scan->found++ < c->first)
+		return;
+
+	/* c->m is no product between two sequences: it is the copy that the
+	 * output in decimal changes. */
+	mpn_copyi(c->m, c->copy, c->from.limbs);
+	collatz_plugin_call_radix(c, c->m, c->from.limbs, 10);
+	if (peak) {
+		collatz_plugin_call_put(c, "\t", 1);
+		mpn_copyi(c->m, scan->top, scan->top_limbs);
+		collatz_plugin_call_radix(c, c->m, scan->top_limbs, 10);
+		collatz_plugin_call_put(c, "\n", 1);
+		return;
+	}
+
+	char line[UTIL_DECIMAL + 2];
+	char *const end = line + sizeof line - 1;
+	char *at = end - util_decimal(end, scan->best, 0).len;
+
+	*end = '\n';
+	*--at = '\t';
+	collatz_plugin_call_put(c, at, (size_t)(end + 1 - at));
+}
+
+/* The phase sweep: a step of the sequence of the number in c->copy, or once
+ * its value is known the line of a record and the next number of the
+ * range, 2 more. Returns 0, EOVERFLOW, or the error of the tape.
+ *
+ * One call is one step of a sequence, or the end of one sequence and the
+ * start of the next. The 500000 odd numbers under 1000000 take 0.6 s for
+ * steps and peak, 33 million steps, and 0.06 s for the other values
+ * (Ryzen 9 5950X, clang 23 with -O3).
+ */
+static int
+collatz_plugin_call_sweep (struct collatz_plugin_call *c)
+{
+	if (!collatz_plugin_call_known(c)) {
+		uint64_t const low = collatz_plugin_call_multiply(c);
+		int e = collatz_plugin_call_advance(c, low);
+
+		if (!e)
+			e = collatz_tape_push(c->tape, low);
+		if (!e)
+			collatz_plugin_call_compare(c);
+		return e;
+	}
+	collatz_plugin_call_record(c);
+	if (!--c->scan->left) {
+		c->phase = COLLATZ_PLUGIN_PHASE_DONE;
+		return 0;
+	}
+
+	mp_limb_t const high = mpn_add_1(c->n, c->copy, c->from.limbs, 2);
+
+	c->at.limbs = c->from.limbs;
+	if (high)
+		c->n[c->at.limbs++] = high;
+	collatz_plugin_call_begin(c);
+	return 0;
+}
+
+/* Stores the scan of a sweep of @p count numbers by the value @p stat in
+ * the call @p c, whose number is the first number of the range, with a
+ * tape of the spacing @p spacing. Returns 0, or ENOMEM.
+ */
+static int
+collatz_plugin_call_range (struct collatz_plugin_call *c,
+                           enum collatz_plugin_stat    stat,
+                           uint64_t                    count,
+                           uint32_t                    spacing)
+{
+	int const e = collatz_plugin_call_tape(c, spacing);
+
+	if (e)
+		return e;
+	c->scan = malloc(sizeof *c->scan);
+	if (!c->scan)
+		return ENOMEM;
+	*c->scan = (struct collatz_plugin_scan){
+		.left = count,
+		.stat = stat,
+	};
+	collatz_plugin_call_begin(c);
+	c->phase = COLLATZ_PLUGIN_PHASE_SWEEP;
+	return 0;
 }
 
 /* Adds the chains of the number of @p c to the counts in c->chains. A
@@ -2042,6 +2263,9 @@ collatz_plugin_call_slice (struct collatz_plugin_call *c,
 		case COLLATZ_PLUGIN_PHASE_LEVELS:
 			e = collatz_plugin_call_levels(c);
 			break;
+		case COLLATZ_PLUGIN_PHASE_SWEEP:
+			e = collatz_plugin_call_sweep(c);
+			break;
 		case COLLATZ_PLUGIN_PHASE_DONE:
 			break;
 		}
@@ -2150,7 +2374,10 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"inner, c if a carry enters the chain, else -, length, count. "
 		"A chain is groups of one bit in a row with a gap of one 0 bit "
 		"between two, and its length is the number of the groups. A "
-		"bottom chain starts at bit 0. cylinders: a line for each leaf "
+		"bottom chain starts at bit 0. sweep: a line for each record of "
+		"stat over count odd numbers from n on, with a tab: the number "
+		"and its value. A record is a value over that of every number "
+		"before it. cylinders: a line for each leaf "
 		"of the tree of word, with tabs: open or down, steps K, bits "
 		"B, word, class, b, d, exceptions. class is B binary digits: "
 		"the sequence of every odd number n whose lowest B bits are "
@@ -2179,7 +2406,8 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"(10)^5 is 5 copies of the digits in the parentheses, so "
 		"0b1^3 0 (10)^2 is 0b11101010. The 0 bits at the low end of n "
 		"are removed before step 0. sums adds the count of the removed "
-		"bits to halvings if first is 0.\"}",
+		"bits to halvings if first is 0. For sweep: the first number of "
+		"the range, or n + 1 if n is even.\"}",
 	[COLLATZ_PLUGIN_ARG_BITS] =
 		"{\"type\":\"integer\",\"minimum\":1,"
 		"\"maximum\":65536,"
@@ -2225,7 +2453,8 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"before first are computed and not printed. If the sequence "
 		"ends before first, the output starts at the number 1. For "
 		"cylinders and levels: the first line of the output, at most "
-		"1000000000 for cylinders.\"}",
+		"1000000000 for cylinders. For sweep: the first record of the "
+		"output.\"}",
 	[COLLATZ_PLUGIN_ARG_STEPS] =
 		"{\"type\":\"integer\",\"minimum\":1,"
 		"\"description\":\"The most steps of the output. The default "
@@ -2233,7 +2462,9 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 	[COLLATZ_PLUGIN_ARG_COUNT] =
 		"{\"type\":\"integer\",\"minimum\":1,"
 		"\"description\":\"For cylinders and levels: the most lines of "
-		"the output. The default is every line from first on.\"}",
+		"the output, by default every line from first on. For sweep: "
+		"the odd numbers of the range, at most 1000000000, by default "
+		"1.\"}",
 	[COLLATZ_PLUGIN_ARG_ABS] =
 		"{\"type\":\"boolean\",\"default\":false,"
 		"\"description\":\"For rows and images: false puts the lowest "
@@ -2256,8 +2487,18 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 	[COLLATZ_PLUGIN_ARG_SPACING] =
 		"{\"type\":\"integer\",\"minimum\":1,\"maximum\":65536,"
 		"\"default\":1,"
-		"\"description\":\"For profile: the fewest steps of 1 halving "
-		"between two steps of 2 halvings in the steps of protected.\"}",
+		"\"description\":\"For profile and sweep: the fewest steps of 1 "
+		"halving between two steps of 2 halvings in the steps of "
+		"protected.\"}",
+	[COLLATZ_PLUGIN_ARG_STAT] =
+		"{\"type\":\"string\",\"enum\":["
+		XL_JOIN(",", ",", COLLATZ_PLUGIN_STAT_LIST(XL_JSON)) "],"
+		"\"default\":\"steps\","
+		"\"description\":\"For sweep: the value of a number. steps: the "
+		"steps of its sequence. descent: the first step whose number is "
+		"less than it, 0 for 1. peak: the largest number of its "
+		"sequence, in decimal. tame and protected: as in profile, for "
+		"its whole sequence.\"}",
 	[COLLATZ_PLUGIN_ARG_BASE] =
 		"{\"type\":\"integer\",\"minimum\":2,\"maximum\":36,"
 		"\"default\":16,"
@@ -2568,6 +2809,37 @@ collatz_plugin_start (struct mcp_slot    *slot,
 		              TOOL_FAILED);
 		return;
 	}
+
+	/* The numbers of a sweep are its argument count, and the lines of
+	 * its output are not limited. */
+	uint64_t const range =
+		sequence && (seen & A(COUNT))
+		? jb_count(of[COLLATZ_PLUGIN_ARG_COUNT], COLLATZ_PLUGIN_RANGE)
+		: 1;
+
+	if (!range) {
+		mcp_slot_tell(slot, CSTR_VIEW(
+			"count must be a whole number from 1 to 1000000000 for "
+			"sweep."), TOOL_FAILED);
+		return;
+	}
+
+	size_t const stat =
+		seen & A(STAT)
+		? cstr_view_index(collatz_plugin_stat_names,
+		                  COLLATZ_PLUGIN_STATS,
+		                  jb_view(of[COLLATZ_PLUGIN_ARG_STAT]))
+		: COLLATZ_PLUGIN_STAT_STEPS;
+
+	if (stat == COLLATZ_PLUGIN_STATS) {
+		static struct cstr_view const stats = CSTR_VIEW_INIT(
+			"The stat argument must be one of: "
+			XL_JOIN(", ", ", ", COLLATZ_PLUGIN_STAT_LIST(XL_TEXT))
+			".");
+
+		mcp_slot_tell(slot, stats, TOOL_FAILED);
+		return;
+	}
 	if (mcp_slot_offset(slot, args))
 		return;
 
@@ -2592,6 +2864,9 @@ collatz_plugin_start (struct mcp_slot    *slot,
 	                                (uint32_t)repeat, (uint32_t)depth);
 	if (!e && action == COLLATZ_PLUGIN_PROFILE)
 		e = collatz_plugin_call_tape(c, (uint32_t)spacing);
+	if (!e && action == COLLATZ_PLUGIN_SWEEP)
+		e = collatz_plugin_call_range(c, (enum collatz_plugin_stat)stat,
+		                              range, (uint32_t)spacing);
 	if (e) {
 		struct cstr_view text = {};
 

@@ -20965,6 +20965,25 @@ def collatz_protected(word, spacing=1):
     return len(word)
 
 
+def collatz_sweep(n, count=1, stat="steps", spacing=1, first=0):
+    """The output of sweep: the records of @p stat over @p count odd numbers
+    from @p n on, from n + 1 if @p n is even."""
+    lines, best = [], None
+    for x in range(n | 1, (n | 1) + 2 * count, 2):
+        rows = collatz_steps(x)[0]
+        word = [v for _, _, _, v, _ in rows]
+        numbers = [y for _, y, _, _, _ in rows] + [1]
+        value = {"steps": len(rows),
+                 "descent": next((k for k, y in enumerate(numbers) if y < x), 0),
+                 "peak": max(numbers),
+                 "tame": collatz_tame(word),
+                 "protected": collatz_protected(word, spacing)}[stat]
+        if best is None or value > best:
+            best = value
+            lines.append(f"{x}\t{value}\n")
+    return "".join(lines[first:])
+
+
 def collatz_sums(n, **how):
     rows, _, _, halvings = collatz_steps(n, **how)
     totals = collatz_totals(rows, how.get("plus", 1))
@@ -21262,7 +21281,7 @@ def check_collatz(binary, up, collatz):
             schema = tools[1]["inputSchema"]
             assert schema["properties"]["action"]["enum"] == \
                 ["sums", "table", "groups", "rows", "images", "number", "profile",
-                 "chains", "cylinders", "levels"] and \
+                 "chains", "sweep", "cylinders", "levels"] and \
                 schema["required"] == ["action"] and \
                 schema["additionalProperties"] is False and \
                 schema["properties"]["columns"]["items"]["enum"] == list(COLLATZ_COLUMNS) and \
@@ -21287,6 +21306,9 @@ def check_collatz(binary, up, collatz):
                 "number": ways("base"),
                 "profile": ways("steps", "spacing"),
                 "chains": ways("steps"),
+                "sweep": [["n", "low", "first", "count", "spacing", "stat", "offset"],
+                          ["bits", "seed", "runs", "low", "first", "count", "spacing", "stat",
+                           "offset"]],
                 "cylinders": [["word", "repeat", "depth", "first", "count", "offset"]],
                 "levels": [["word", "repeat", "depth", "first", "count", "offset"]]}, takes
             for action, sets in takes.items():
@@ -21367,6 +21389,28 @@ def check_collatz(binary, up, collatz):
                     collatz_profile(longest, spacing=spacing), (longest, spacing)
             assert ok(ai, action="profile", n=27, triple=True).endswith(
                 "tame          0\nprotected     0\n")
+            # sweep: the records of each value over the first 3000 odd
+            # numbers, protected also with the spacing 3. M(n) is at most 23
+            # under 400000, first at 256681. The default is one number and
+            # steps. An even n starts the range at n + 1, first skips
+            # records, and the range can start at a number of 101 bits or at
+            # a pseudorandom number.
+            for stat in ("steps", "descent", "peak", "tame", "protected"):
+                assert ok(ai, action="sweep", n=1, count=3000, stat=stat) == \
+                    collatz_sweep(1, 3000, stat), stat
+            assert ok(ai, action="sweep", n=1, count=3000, stat="protected", spacing=3) == \
+                collatz_sweep(1, 3000, "protected", spacing=3)
+            assert ok(ai, action="sweep", n=1, count=200000,
+                      stat="tame").splitlines()[-1] == "256681\t23"
+            assert ok(ai, action="sweep", n=27) == "27\t41\n" and \
+                ok(ai, action="sweep", n=26, count=40) == collatz_sweep(26, 40) and \
+                ok(ai, action="sweep", n=1, count=3000, first=5) == \
+                collatz_sweep(1, 3000, first=5)
+            big = (1 << 100) + 1
+            assert ok(ai, action="sweep", n=str(big), count=30, stat="peak") == \
+                collatz_sweep(big, 30, "peak")
+            assert ok(ai, action="sweep", bits=200, seed=3, count=10, stat="descent") == \
+                collatz_sweep(collatz_random(200, 3), 10, "descent")
             assert ok(ai, action="number", n=27, first=32) == f"{3077:#x}\n" and \
                 ok(ai, action="number", n=27, first=37) == f"{23:#x}\n"
             # The chains of 27: 0b11011 has none, and step 1 is 0b101001,
@@ -21779,6 +21823,7 @@ def check_collatz(binary, up, collatz):
                       "each at most 18446744073709551614.")
             spacing = "spacing must be a whole number from 1 to 65536."
             base = "base must be a whole number from 2 to 36."
+            sweep_count = "count must be a whole number from 1 to 1000000000 for sweep."
             random = ("bits must be a whole number from 1 to 65536, and seed a whole number "
                       "from 0 to 18446744073709551614.")
             no_columns = ("The columns argument must be an array of 1 to 16 of: " +
@@ -21938,6 +21983,11 @@ def check_collatz(binary, up, collatz):
                      "cylinders takes no argument bits."),
                     ({"action": "cylinders", "triple": True},
                      "cylinders takes no argument triple."),
+                    ({"action": "sweep", "n": 27, "count": 0}, sweep_count),
+                    ({"action": "sweep", "n": 27, "count": 1000000001}, sweep_count),
+                    ({"action": "sweep", "n": 27, "stat": "glide"},
+                     "The stat argument must be one of: steps, descent, peak, tame, "
+                     "protected."),
                     ({"action": "number", "n": 27, "base": 1}, base),
                     ({"action": "number", "n": 27, "base": 37}, base),
                     ({"action": "number", "n": 27, "base": "16"}, base),
@@ -21948,10 +21998,10 @@ def check_collatz(binary, up, collatz):
                     ({"action": "number", "seed": 4}, "number needs the argument n."),
                     ({"action": "sum", "n": 27},
                      "The action argument must be one of: sums, table, groups, rows, "
-                     "images, number, profile, chains, cylinders, levels."),
+                     "images, number, profile, chains, sweep, cylinders, levels."),
                     ({"n": 27},
                      "The action argument must be one of: sums, table, groups, rows, "
-                     "images, number, profile, chains, cylinders, levels."),
+                     "images, number, profile, chains, sweep, cylinders, levels."),
                     ({"action": "sums", "n": 27, "x": 1},
                      "x is not an argument of the tool."),
                     ({"action": "sums", "n": 27, "offset": -1}, None)):
@@ -21960,7 +22010,7 @@ def check_collatz(binary, up, collatz):
     print("collatz: sums, table, groups, rows, images and number against outputs of "
           "collatz.c and against a model, for a part of the steps, with abs and without "
           "+ 1; the columns of table, profile for the parts of a sequence, its tame and "
-          "protected steps; chains; "
+          "protected steps; chains; the records of sweep for each value; "
           "cylinders and levels against models of the words, and the sequences of the "
           "numbers of a class; numbers in each notation and in the bases 2 to 36, binary "
           "digits with repeats, low bits "
