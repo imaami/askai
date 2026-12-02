@@ -71,7 +71,7 @@ pipeline_next (struct mcp_slot    *slot,
 {
 	struct json_object *const args =
 		pipeline_arguments(json_object_array_get_idx(p->calls, p->next), input);
-	int const e = args ? mcp_slot_child_start(slot, p->tools[p->next], args) : ENOMEM;
+	int const e = args ? mcp_slot_nested_start(slot, p->tools[p->next], args) : ENOMEM;
 	++p->next;
 	if (e)
 		mcp_slot_fail(slot, e);
@@ -84,7 +84,7 @@ pipeline_step (struct mcp_slot *slot)
 	void **own = mcp_slot_own(slot);
 	struct pipeline *const p = own ? *own : nullptr;
 	struct cstr_view output;
-	int const e = p ? mcp_slot_child_output(slot, &output) : ENOENT;
+	int const e = p ? mcp_slot_nested_output(slot, &output) : ENOENT;
 	if (e == EINPROGRESS || e == ENOENT)
 		return;
 	if (e) {
@@ -150,7 +150,7 @@ pipeline_check (struct mcp_slot    *slot,
 	}
 	struct cstr_view const name = jb_view(of[0]);
 	bool takes = false;
-	if (mcp_slot_child_tool(slot, name, tool, &takes)) {
+	if (mcp_slot_nested_tool(slot, name, tool, &takes)) {
 		mcp_slot_tellf(slot, TOOL_FAILED, "Call %zu: %.*s is no tool of a plugin that you "
 		               "may call.", k + 1, (int)name.len, name.data);
 		return EINVAL;

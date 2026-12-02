@@ -8,8 +8,9 @@
  * is the output of its last call, which the pipeline lends its own call
  * (mcp_slot_lend()). A call that fails ends the pipeline with its text.
  *
- * The calls are children of the call of pipeline (mcp_slot_child_start()),
- * with the user and the permissions of its caller: a client calls the tools
+ * The calls are nested calls of the call of pipeline
+ * (mcp_slot_nested_start()), with the user and the permissions of its
+ * caller: a client calls the tools
  * that its role grants, and the turns of an ask call the tools that askai
  * lends them. pipeline checks every call before the first one starts. The
  * option --pipeline offers the tool.

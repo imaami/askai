@@ -1659,12 +1659,12 @@ whose definition lists `input`. The arguments of a call cannot contain
 such as `Call 2 (bfft) failed: The number of line 1 of input does not fit
 in 8 bits.` `offset` pages the output of the pipeline, as for other tools.
 
-The calls run one after the other, each as a child of the call of
-`pipeline`, with the user of the caller (`mcp_slot_child_start()` of
-`src/mcp.h`). A child starts in a step of the loop of its own, so the calls
-of other clients run between the calls and between the steps of a call. A
-client that closes its connection, or cancels the call, also ends the call
-that runs. `pipeline` can be a call of `background`, of a client or of the
+The calls run one after the other, each as a nested call of the call of
+`pipeline`, with the user of the caller (`mcp_slot_nested_start()` of
+`src/mcp.h`, in `src/mcp_slot.c`). A nested call starts in a step of the
+loop of its own, so the calls of other clients run between the calls and
+between the steps of a call. A client that closes its connection, or
+cancels the call, also ends the call that runs. `pipeline` can be a call of `background`, of a client or of the
 turns. The output of a call is at most 16 MiB, and its copy into the
 `input` of the next call is the only copy: the pipeline lends the output of
 its last call.

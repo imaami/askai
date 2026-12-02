@@ -102,6 +102,7 @@
 #include "loop.h"
 #include "manual.h"
 #include "mcp.h"
+#include "mcp_slot.h"
 #include "member.h"
 #include "metrics.h"
 #include "notes_tool.h"
@@ -381,7 +382,7 @@ struct mcp_static {
 	struct mcp_lending        lending;
 	tool_mask                 inputs;       /**< the tools whose definition
 	                                             lists the argument input,
-	                                             which mcp_slot_child_tool()
+	                                             which mcp_slot_nested_tool()
 	                                             tells */
 	struct dstr               list_tail;    /**< closes a modern tools/list
 	                                             result after its tools */
@@ -475,87 +476,6 @@ mcp_splice (struct json_object *str,
 }
 
 struct mcp_req;
-
-/* Whose a slot's call is, which says where its output goes. */
-enum mcp_role : uint8_t {
-	ROLE_OWN,    /* the request's own: the client's call, or the request's */
-	ROLE_TURN,   /* one of a turn's calls, whose result a turn takes */
-	ROLE_JOB,    /* a job a turn started in the background */
-	ROLE_CHILD,  /* a call that another call started
-	                (mcp_slot_child_start()), which takes its output */
-};
-
-/* A tool call that a request runs. It is the client's call or a call of a
- * turn. The answer of an ask call is in req->self too, and the git commands
- * that read the notes and the findings for the prompt of an ask call also
- * use req->self.
- *
- * slot->flags says how the call ended, in the range FLAG_HOW of src/flag.h.
- * The range is 0 until the call ends. A call ends when its output is all
- * in, when it fails, when it is cancelled, and when askai calls its kind's
- * drop(). The value is then FLAG_COMPLETED, FLAG_FAILED for a call that
- * failed, or FLAG_CANCELLED for a job that was cancelled. The functions of
- * the call API that would end or change a call do nothing for an ended
- * call.
- */
-struct mcp_slot {
-	struct loop_step     step;     /* the step that runs kind->step() */
-	struct dstr          answer;   /* the output of the call. Its storage
-	                                  is kept for reuse. */
-	struct mcp_req      *req;      /* the request that runs the call */
-	void                *own;      /* the call's own word (mcp_slot_own()).
-	                                  The kind's drop() releases it. */
-	void                *inst;     /* The instance of the tool's plugin for
-	                                  the user of the request, or nullptr
-	                                  if the plugin has no instances.
-	                                  mcp_slot_start() sets it with
-	                                  instance_table_get(), and
-	                                  mcp_slot_drop() clears it with
-	                                  instance_table_put(). */
-	struct span          lent;     /* the output text if own holds it, such
-	                                  as the page text of a man call */
-	struct web_wait     *web;      /* the last HTTP request of the call, in
-	                                  progress or answered, until the next
-	                                  request or mcp_slot_drop() */
-	struct extent        window;   /* the window of the output given to a
-	                                  turn. Until the call ends, window.at
-	                                  is the offset argument of the call
-	                                  (mcp_slot_offset()). */
-	uint64_t             at;       /* the offset of a replayed output in the
-	                                  whole output, from the journal, or 0 */
-	uint64_t             bytes;    /* bytes of the whole output */
-	uint64_t             start;    /* loop_clock() when the call began */
-	struct handle        call;     /* the handle that mcp_slot_name() makes
-	                                  for the post that completes the call */
-	struct json_object  *args;     /* the arguments of the call: of a turn's
-	                                  call until its result is written, or
-	                                  nullptr if they are no object; of a
-	                                  job, a copy, for the jobs tool */
-	struct mcp_slot     *of;       /* the job whose output it gives, if any */
-	struct mcp_slot     *child;    /* the call that it started with
-	                                  mcp_slot_child_start(), if any,
-	                                  which mcp_slot_drop() frees */
-	struct seen_read    *read;     /* the lines of a file that its output
-	                                  shows, for the ring of the calls
-	                                  (mcp_slot_source()), if any */
-	struct member const *shows;    /* the member whose notebook a notes
-	                                  read or diff shows, or nullptr.
-	                                  mcp_slot_done() puts it in the notice
-	                                  and the journal and then clears it. */
-	UTIL_TEXT(512)       note;     /* text appended to the tool output */
-	uint8_t              tool;     /* the id of the tool, or TOOL_MAX */
-	uint8_t              role;     /* enum mcp_role */
-	struct flag16        flags;    /* FLAG_HOW, widened over the padding */
-};
-
-static_assert(TOOL_MAX <= UINT8_MAX, "TOOL_MAX must fit in slot->tool");
-
-/* The slot of a call that another call started (mcp_slot_child_start()). */
-struct mcp_child {
-	struct mcp_slot  slot;    /* the call, in the role ROLE_CHILD */
-	struct loop_step start;   /* the step that starts the call */
-	struct mcp_slot *parent;  /* the call that started it */
-};
 
 /* A tool-result record (mcp_slot_done()) is a window of an output of
  * WINDOW_MAX bytes at most, its note, the files that the turn attached, of
@@ -1231,8 +1151,7 @@ mcp_forget (struct mcp    *mcp,
 
 static void mcp_slot_step (struct loop *loop, struct loop_step *step);
 
-/* A slot of @p req for a call in @p role, with no call yet. */
-static struct mcp_slot
+struct mcp_slot
 mcp_slot (struct mcp_req *req,
           enum mcp_role   role)
 {
@@ -1261,10 +1180,11 @@ mcp_req_slots_make (struct mcp_req *req)
 
 static void mcp_slot_drop (struct mcp_slot *slot);
 
-/* Drop the call in @p slot, a slot of a turn's calls or a child, and empty
- * the slot for the next call. The storage of its output stays for reuse.
+/* Drop the call in @p slot, a slot of a turn's calls or a nested call, and
+ * empty the slot for the next call. The storage of its output stays for
+ * reuse.
  */
-static void
+void
 mcp_slot_reset (struct mcp_slot *slot)
 {
 	mcp_slot_drop(slot);
@@ -1516,21 +1436,7 @@ mcp_req_log_call (struct mcp_req   *req,
 	        *text ? "; error " : "", text);
 }
 
-/* Records that the call has ended and how: @p how is FLAG_COMPLETED,
- * FLAG_FAILED or FLAG_CANCELLED. If the call ended before, the greater of
- * the two values stays: a failure replaces an end without a failure, and a
- * cancellation replaces both.
- */
-static void
-mcp_slot_end (struct mcp_slot *slot,
-              uint16_t         how)
-{
-	if (how > flag_how(slot->flags))
-		flag_put(&slot->flags, FLAG_HOW, how);
-}
-
-/* Releases what the call in @p slot holds, for mcp_slot_drop(). */
-static void
+void
 mcp_slot_release (struct mcp_slot *slot)
 {
 	if (slot->own) {
@@ -1561,24 +1467,14 @@ mcp_slot_release (struct mcp_slot *slot)
  * HTTP request and its reply, puts the call's instance back
  * (instance_table_put()), clears the lent output and slot->shows, frees the
  * lines that the output shows, removes the call's step from the loop's
- * queue and frees the call's handle. Last, it drops the call's child, if
- * any, in the same way, and frees the child's slot, its arguments and its
- * output, which the call's output can have been lent.
+ * queue and frees the call's handle. Last, it drops the call's nested call,
+ * if any, whose output the call's output can have been lent.
  */
 static void
 mcp_slot_drop (struct mcp_slot *slot)
 {
 	mcp_slot_release(slot);
-	struct mcp_slot *const child = slot->child;
-	if (!child)
-		return;
-	slot->child = nullptr;
-	struct mcp_child *const c = container_of(child, struct mcp_child, slot);
-	mcp_slot_release(child);
-	loop_unready(&c->start);
-	json_object_put(child->args);
-	dstr_cleanup(&child->answer);
-	free(c);
+	mcp_slot_nested_free(slot);
 }
 
 /* Let go of the request's job, if it has one: cancel it while the request
@@ -2191,19 +2087,6 @@ mcp_slot_result (struct mcp_slot  *slot,
 		return;
 	}
 	mcp_req_tool_close(req);
-}
-
-/* The output of @p slot's call: the job's whose output it gives, if any;
- * else what it lends, if anything; else what it read or built.
- */
-static struct span
-mcp_slot_output (struct mcp_slot const *slot)
-{
-	if (slot->of)
-		return mcp_slot_output(slot->of);
-	return slot->lent.ptr ? slot->lent
-	     : span((unsigned char *)(uintptr_t)dstr_get(&slot->answer),
-	            dstr_len(&slot->answer));
 }
 
 /* The request's output: a streamed answer's text, in the job's result while
@@ -3510,12 +3393,6 @@ mcp_slot_spawn (struct mcp_slot        *slot,
 	return c;
 }
 
-void *
-mcp_slot_instance (struct mcp_slot const *slot)
-{
-	return slot ? slot->inst : nullptr;
-}
-
 /** Returns the record of the loading of the plugin of the tool of the call
  *  in @p slot, or nullptr if the plugin is built into askai.
  */
@@ -3546,12 +3423,6 @@ mcp_slot_principal (struct mcp_slot const *slot)
 	return slot ? slot->req->principal : 0;
 }
 
-bool
-mcp_slot_from_client (struct mcp_slot const *slot)
-{
-	return slot && slot->role == ROLE_OWN;
-}
-
 struct ledger *
 mcp_slot_ledger (struct mcp_slot const *slot)
 {
@@ -3571,12 +3442,6 @@ mcp_slot_tool_name (struct mcp_slot const *slot,
 	return mcp_static_tool(slot->req->mcp->st, id)->name.data;
 }
 
-void **
-mcp_slot_own (struct mcp_slot *slot)
-{
-	return slot ? &slot->own : nullptr;
-}
-
 /* @p slot's call waits no more: let go of its name, if it has one, and of
  * its step, if queued. The function also releases the call's HTTP
  * request if the request is under way. A reply that has come stays until
@@ -3590,18 +3455,6 @@ mcp_slot_wake (struct mcp_slot *slot)
 	mcp_forget(slot->req->mcp, &slot->call);
 	loop_unready(&slot->step);
 	mcp_slot_unwait(slot);
-}
-
-/* Returns 0 if the call in @p slot has not ended and no bit of @p flags is
- * outside @p allowed, EFAULT if @p slot is nullptr, and EINVAL otherwise,
- * as the call API checks its inputs (src/mcp.h).
- */
-static int
-mcp_slot_live (struct mcp_slot const *slot,
-               uint32_t               flags,
-               uint32_t               allowed)
-{
-	return !slot ? EFAULT : flag_how(slot->flags) || flags & ~allowed ? EINVAL : 0;
 }
 
 /* Ends the call in @p slot with @p text, as mcp_slot_tell() does after it
@@ -3742,19 +3595,6 @@ mcp_slot_write (struct mcp_slot  *slot,
 	return 0;
 }
 
-struct cstr_view
-mcp_slot_answer (struct mcp_slot const *slot)
-{
-	return cstr_view_dstr(&slot->answer);
-}
-
-void
-mcp_slot_lend (struct mcp_slot  *slot,
-               struct cstr_view  text)
-{
-	slot->lent = span((unsigned char *)(uintptr_t)text.data, text.len);
-}
-
 /* Return the maximum number of bytes of a tool's output that a turn reads
  * in one result. That is an eighth of the context in bytes, at about 4
  * bytes per token, kept between WINDOW_MIN and WINDOW_MAX. It is
@@ -3774,7 +3614,7 @@ mcp_req_lend_max (struct mcp_req const *req)
 size_t
 mcp_slot_window_max (struct mcp_slot const *slot)
 {
-	return slot->role == ROLE_OWN || slot->role == ROLE_CHILD ? TOOL_OUTPUT_MAX
+	return slot->role == ROLE_OWN || slot->role == ROLE_NESTED ? TOOL_OUTPUT_MAX
 	                                                          : mcp_req_lend_max(slot->req);
 }
 
@@ -5145,7 +4985,7 @@ mcp_agenda_alarm (struct loop       *loop,
  *
  * No function of a plugin is running when this function is called.
  */
-static void
+void
 mcp_slot_start (struct mcp_slot    *slot,
                 struct json_object *args)
 {
@@ -5167,93 +5007,37 @@ mcp_slot_start (struct mcp_slot    *slot,
 		tool->kind->start(slot, args);
 }
 
+/* Returns the id of the tool named @p name that the caller of the call in
+ * @p slot may call, or TOOL_MAX if there is no such tool. A client may call
+ * the tools that its role grants, and the turns of an ask call the tools
+ * that askai lends them. A nested call may call none.
+ */
+static uint32_t
+mcp_slot_find (struct mcp_slot const *slot,
+               struct cstr_view       name)
+{
+	struct mcp_req const *const req = slot->req;
+	uint32_t const id = registry_find(req->mcp->st->reg, name, TOOL_MAX);
+	bool const may = slot->role == ROLE_OWN ? mcp_req_granted(req, id)
+	               : slot->role != ROLE_NESTED && mcp_req_lent_tool(req, id) == id;
+	return may ? id : TOOL_MAX;
+}
+
 int
-mcp_slot_child_tool (struct mcp_slot const *slot,
-                     struct cstr_view       name,
-                     uint32_t              *tool,
-                     bool                  *input)
+mcp_slot_nested_tool (struct mcp_slot const *slot,
+                      struct cstr_view       name,
+                      uint32_t              *tool,
+                      bool                  *input)
 {
 	if (!slot || !tool || !input || (!name.data && name.len))
 		return EFAULT;
-	struct mcp_req const *const req = slot->req;
-	struct mcp_static const *const st = req->mcp->st;
-	uint32_t const id = registry_find(st->reg, name, st->reg->n_granted);
-	bool const allowed = id < st->reg->n_granted &&
-	                     (slot->role == ROLE_OWN ? mcp_req_granted(req, id)
-	                      : slot->role != ROLE_CHILD && mcp_req_lent_tool(req, id) == id);
-	if (!allowed || !st->reg->plugins[st->reg->tools[id].part].loaded)
+	struct mcp_static const *const st = slot->req->mcp->st;
+	uint32_t const id = mcp_slot_find(slot, name);
+	if (id == TOOL_MAX || !st->reg->plugins[st->reg->tools[id].part].loaded)
 		return ENOENT;
 	*tool = id;
 	*input = st->inputs >> id & 1;
 	return 0;
-}
-
-/* The step of a child (struct mcp_child) that starts its call. */
-static void
-mcp_child_start (struct loop      *loop,
-                 struct loop_step *step)
-{
-	(void)loop;
-	struct mcp_child *const c = container_of(step, struct mcp_child, start);
-	/* Last, as the start may end the request, which frees c. */
-	mcp_slot_start(&c->slot, c->slot.args);
-}
-
-int
-mcp_slot_child_start (struct mcp_slot    *slot,
-                      uint32_t            tool,
-                      struct json_object *args)
-{
-	int e = mcp_slot_live(slot, 0, 0);
-	if (!e && (tool >= slot->req->mcp->st->reg->n_tools || !mcp_slot_tool(slot)->kind->step))
-		e = EINVAL;
-	if (!e && slot->child && !flag_how(slot->child->flags))
-		e = EBUSY;
-	struct mcp_child *c = slot && slot->child
-	                    ? container_of(slot->child, struct mcp_child, slot) : nullptr;
-	if (!e && !c) {
-		c = malloc(sizeof *c);
-		if (!c) {
-			e = ENOMEM;
-		} else {
-			*c = (struct mcp_child){
-				.slot = mcp_slot(slot->req, ROLE_CHILD),
-				.start.fn = mcp_child_start,
-				.parent = slot,
-			};
-			slot->child = &c->slot;
-		}
-	}
-	if (e) {
-		json_object_put(args);
-		return e;
-	}
-	/* The child that ended before lets go of its call, its arguments and
-	 * its output. The storage of its output stays for reuse. */
-	struct mcp_slot *const child = &c->slot;
-	json_object_put(child->args);
-	mcp_slot_reset(child);
-	child->tool = (uint8_t)tool;
-	child->args = args;
-	loop_ready_bulk(slot->req->mcp->loop, &c->start);
-	return 0;
-}
-
-int
-mcp_slot_child_output (struct mcp_slot const *slot,
-                       struct cstr_view      *output)
-{
-	if (!slot || !output)
-		return EFAULT;
-	*output = cstr_view(nullptr);
-	struct mcp_slot const *const child = slot->child;
-	if (!child)
-		return ENOENT;
-	uint16_t const how = flag_how(child->flags);
-	if (!how)
-		return EINPROGRESS;
-	*output = cstr_view_span(mcp_slot_output(child));
-	return how == FLAG_COMPLETED ? 0 : EIO;
 }
 
 /* Detach a client call of @p tool into the ledger, with its result read
@@ -5301,11 +5085,11 @@ mcp_slot_client_background (struct mcp_slot    *slot,
 {
 	struct mcp_req *req = slot->req;
 	struct mcp_static const *st = req->mcp->st;
-	uint32_t id = registry_find(st->reg, jb_view(jb_get(args, "tool")), TOOL_MAX);
+	uint32_t id = mcp_slot_find(slot, jb_view(jb_get(args, "tool")));
 	struct registry_tool const *tool = mcp_static_tool(st, id);
 	struct json_object *call = jb_get(args, "arguments");
 	struct cstr_view problem =
-		!mcp_req_granted(req, id) || tool->kind->flags & TOOL_AGENDA
+		id == TOOL_MAX || tool->kind->flags & TOOL_AGENDA
 		? CSTR_VIEW("The tool argument must name a tool that you may call, other than "
 		            "background, jobs, wait and timer.")
 		: call && !json_object_is_type(call, json_type_object)
@@ -5381,8 +5165,7 @@ mcp_slot_background (struct mcp_slot    *slot,
 	struct mcp_req *req = slot->req;
 	struct mcp_static const *st = req->mcp->st;
 	struct json_object *call = jb_get(args, "arguments");
-	uint32_t id = mcp_req_lent_tool(req, registry_find(st->reg, jb_view(jb_get(args, "tool")),
-	                                                   TOOL_MAX));
+	uint32_t id = mcp_slot_find(slot, jb_view(jb_get(args, "tool")));
 	if (!(mcp_static_tool(st, id)->kind->flags & TOOL_DETACH)) {
 		mcp_slot_background_refuse(slot);
 		return;
@@ -6019,9 +5802,8 @@ mcp_slot_done (struct mcp_slot *slot)
 		[ROLE_TURN] = "tool call",
 		[ROLE_JOB]  = "background tool call",
 	};
-	/* The parent of a child reads the child's output in its step. */
-	if (slot->role == ROLE_CHILD) {
-		(void)mcp_slot_ready(container_of(slot, struct mcp_child, slot)->parent);
+	if (slot->role == ROLE_NESTED) {
+		mcp_slot_nested_end(slot);
 		return;
 	}
 	struct mcp_req *req = slot->req;

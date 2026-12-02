@@ -38,6 +38,7 @@ override SRC_askai := \
   loop.c              \
   manual.c            \
   mcp.c               \
+  mcp_slot.c          \
   member.c            \
   metrics.c           \
   notes.c             \
