@@ -3,11 +3,11 @@ override TEST_DIR := $(dir $(realpath $(lastword $(MAKEFILE_LIST))))
 include $(TEST_DIR)../mk/o.mk
 $(call set-build-dir,$(TEST_DIR)../build)
 
-.PHONY: default check check-ai check-askai check-buf check-build check-cdb check-chatgpt check-cli check-collatz check-completion \
+.PHONY: default check check-ai check-askai check-bfft check-buf check-build check-cdb check-chatgpt check-cli check-collatz check-completion \
         check-cstr-view check-datauri check-debruijn check-dstr check-git-run check-jb check-handle check-instance check-journal check-ledger check-load \
         check-evidence check-finding check-graph check-member check-ref check-seen check-store check-turn load load-build
 default:; @:
-check: | check-completion check-askai check-cli check-ai check-chatgpt check-jb check-cdb check-buf check-build \
+check: | check-completion check-askai check-cli check-ai check-chatgpt check-jb check-cdb check-bfft check-buf check-build \
          check-collatz check-datauri check-debruijn check-handle check-turn check-instance check-git-run check-journal check-ledger \
          check-evidence check-finding check-graph check-member check-ref check-seen check-store check-dstr \
          check-load
@@ -273,6 +273,11 @@ check-ledger: $Otests/ledger
 check-ref: $Otests/ref
 	$<
 
+# Unit tests of the binary transforms, src/bfft.c, against the tables
+# and outputs of the bfft experiments and the transform of each bit.
+check-bfft: $Otests/bfft
+	$<
+
 # Unit tests of the de Bruijn sequences of up to 256 bits,
 # src/debruijn_wide.c and src/debruijn_wide_order.c, against src/debruijn.c
 # and src/debruijn_order.c for the orders that both have.
@@ -359,8 +364,9 @@ $(addprefix $Otests/,cli_input cli_state cli_ui git_run journal member store): \
 
 # The unit tests. Each test links the object of its own source and the
 # objects of the files of src/ that the lines below list.
-override UNIT := buf datauri debruijn graph handle instance ledger ref turn
+override UNIT := bfft buf datauri debruijn graph handle instance ledger ref turn
 
+$Otests/bfft: $Otests/src/bfft.c.o
 $Otests/buf: $Otests/src/buf.c.o
 $Otests/datauri: $Otests/src/datauri.c.o
 $Otests/debruijn: $(addprefix $Otests/src/,debruijn.c.o debruijn_order.c.o debruijn_wide.c.o \
