@@ -24,6 +24,7 @@ SRC = """
     askai clean-askai purge-askai
     askai-cli clean-askai-cli purge-askai-cli
     askai-open-browser clean-askai-open-browser purge-askai-open-browser
+    bfft.so clean-bfft.so purge-bfft.so
     collatz.so clean-collatz.so purge-collatz.so
     debruijn.so clean-debruijn.so purge-debruijn.so
     godbolt.so clean-godbolt.so purge-godbolt.so

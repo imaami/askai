@@ -27,7 +27,7 @@ direction for shared notes, stable members, and multiple execution routes.
 - C23 compiler
 - libcurl
 - json-c
-- GMP (for the plugins `collatz.so` and `debruijn.so`)
+- GMP (for the plugins `bfft.so`, `collatz.so` and `debruijn.so`)
 - GNU Readline (for `askai-cli`)
 - utf8proc (for `askai-cli`)
 - OpenSSL 3.5 or later (libssl, libcrypto), and its `openssl` command for the
@@ -2689,6 +2689,54 @@ An action refuses an argument that it does not use. The definition of the
 tool lists the arguments of each action in `_meta.askai.takes`: for an
 action of a sequence a set for `n` and a set for the arguments of a
 pseudorandom number, and for `cylinders` and `levels` a set with `word`.
+
+### The bfft plugin
+
+`bfft.so` adds one tool, `bfft`, with the binary transforms of the bfft
+experiments: transforms of numbers whose width is a power of two, like a
+fast Fourier transform, but with bits and exclusive or. `make bfft.so`
+builds it from `src/bfft_plugin.c` and the transforms in `src/bfft.c`. It
+reads and prints numbers with `src/numeral.c`, as `debruijn.so` does, and
+links libgmp for that. The plugin has no options:
+
+```json
+{ "path": "/usr/libexec/askai/bfft.so" }
+```
+
+`bits` is the width of the numbers: 2, 4, 8, 16, 32, 64, 128 or 256. The
+even bits of a number of 2k bits are its bits 0, 2, 4 and so on, as a
+number of k bits, and its odd bits are its bits 1, 3, 5 and so on. The
+actions:
+
+- `enc`: the low k bits of the result are the even bits xor the odd bits,
+  and the high k bits are `enc` of the odd bits, down to one bit. This is
+  `bfft_enc_N()` of the experiments, a binary Haar wavelet transform.
+- `dec`: the inverse of `enc`. The experiments had none.
+- `reenc`: as `enc`, but the low k bits are `reenc` of the even bits xor
+  the odd bits, as `bfft_reenc_N()` of the experiments. `reenc` is its own
+  inverse. Bit i of the result is the xor of the bits j of the number
+  whose index j has a 1 wherever the index i, reversed in log2(bits) bits,
+  has one: the binary Moebius transform in bit-reversed order.
+- `rev`: the bits in the reverse order, as `rev_N()` of the experiments.
+
+The number is `n`, a JSON integer or a string in the notation of `seq` of
+`debruijn`. A negative number stands for its two's complement in `bits`
+bits. In place of `n`, `input` is lines that start with a number, such as
+the output of `debruijn` or `collatz`: the number of a line is its text up
+to the first space, tab or carriage return, after spaces and tabs, and a
+line without text is skipped. The output is a line for each number, `0x`
+and bits/4 hexadecimal digits (one digit for 2 bits), or with `base` 2,
+`0b` and `bits` binary digits. So `enc` of `0b0101` in 4 bits is `0x3`,
+and `reenc` of 23745 in 16 bits is `0x66f1`, as the program `fft16` of the
+experiments printed it.
+
+A call with `input` reads at most 16 KiB of the input in one step of the
+loop, so that the calls of other clients run between the steps. 60000 lines
+of 32-bit numbers take 15 milliseconds, and 20000 lines of 256-bit numbers
+25 milliseconds. A number that is not a number, or does not fit in `bits`
+bits, fails the call with the number of its line, and an output of more
+than 16 MiB fails the call too. Each action takes `bits` and `base` with
+`n` or with `input`, as `_meta.askai.takes` lists.
 
 ## Limits
 

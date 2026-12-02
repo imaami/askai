@@ -14,6 +14,7 @@ import itertools
 import json
 import os
 import pwd
+import random
 import re
 import resource
 import select
@@ -22019,6 +22020,170 @@ def check_collatz(binary, up, collatz):
           "numbers, limits and arguments: PASS")
 
 
+def check_bfft(binary, up, bfft):
+    """The bfft plugin (src/bfft_plugin.c): the tool bfft with each action at
+    each width, against a model of the transforms in Python, numbers in n
+    and lines of input, an input that takes many steps, and the arguments
+    that the tool refuses."""
+    bfft = os.path.realpath(bfft)
+
+    def split(d, bits):
+        half = bits // 2
+        even = sum((d >> (2 * i) & 1) << i for i in range(half))
+        odd = sum((d >> (2 * i + 1) & 1) << i for i in range(half))
+        return even, odd
+
+    def join(even, odd, bits):
+        return sum((even >> i & 1) << (2 * i) | (odd >> i & 1) << (2 * i + 1)
+                   for i in range(bits // 2))
+
+    def enc(d, bits):
+        if bits == 1:
+            return d
+        even, odd = split(d, bits)
+        return enc(odd, bits // 2) << (bits // 2) | (even ^ odd)
+
+    def dec(f, bits):
+        if bits == 1:
+            return f
+        half = bits // 2
+        odd = dec(f >> half, half)
+        return join((f & ((1 << half) - 1)) ^ odd, odd, bits)
+
+    def reenc(d, bits):
+        if bits == 1:
+            return d
+        even, odd = split(d, bits)
+        return reenc(odd, bits // 2) << (bits // 2) | reenc(even ^ odd, bits // 2)
+
+    def rev(d, bits):
+        return int(format(d, f"0{bits}b")[::-1], 2)
+
+    models = {"enc": enc, "dec": dec, "reenc": reenc, "rev": rev}
+
+    def hexa(v, bits):
+        return f"0x{v:0{(bits + 3) // 4}x}\n"
+
+    def call(ai, **arguments):
+        status, _, body = ai.rpc("tools/call", {"name": "bfft", "arguments": arguments})
+        assert status == 200 and "result" in body, (status, body)
+        return body["result"]
+
+    def ok(ai, **arguments):
+        result = call(ai, **arguments)
+        assert not result.get("isError"), (arguments, result)
+        return text_of(result)
+
+    def refused(ai, **arguments):
+        result = call(ai, **arguments)
+        assert result.get("isError"), (arguments, result)
+        return text_of(result)
+
+    with tempfile.TemporaryDirectory() as d:
+        path = f"{os.path.realpath(d)}/askai.json"
+        with open(path, "w") as f:
+            json.dump(grouped({"url": up.url(), "plugins": [{"path": bfft}],
+                               "upstream-tools": True}), f)
+        os.chmod(path, 0o600)
+        with Askai(binary, "-c", path, loops=1) as ai:
+            tools = ai.rpc("tools/list")[2]["result"]["tools"]
+            assert [t["name"] for t in tools] == ["ask_ai", "bfft"], tools
+            schema = tools[1]["inputSchema"]
+            assert schema["properties"]["action"]["enum"] == ["enc", "dec", "reenc", "rev"] and \
+                schema["properties"]["bits"]["enum"] == [2, 4, 8, 16, 32, 64, 128, 256] and \
+                schema["required"] == ["action", "bits"] and \
+                schema["additionalProperties"] is False and \
+                schema["properties"]["offset"]["description"] == OFFSET_ABOUT, schema
+            # Each action takes a number in n or lines in input.
+            takes = tools[1]["_meta"]["askai"]["takes"]
+            assert takes == {action: [["bits", "n", "base", "offset"],
+                                      ["bits", "input", "base", "offset"]]
+                             for action in models}, takes
+
+            # The examples of the bfft experiments: enc of 0b0101 is 0b0011,
+            # and their program fft16 printed reenc of 23745 as 0x66f1.
+            assert ok(ai, action="enc", bits=4, n="0b0101", base=2) == "0b0011\n"
+            assert ok(ai, action="reenc", bits=16, n=23745) == "0x66f1\n"
+            assert ok(ai, action="rev", bits=2, n=1) == "0x2\n"
+            # Each action at each width, for numbers in each notation.
+            rng = random.Random(7)
+            for bits in (2, 4, 8, 16, 32, 64, 128, 256):
+                numbers = [0, (1 << bits) - 1] + [rng.getrandbits(bits) for _ in range(6)]
+                for action, model in models.items():
+                    for k, v in enumerate(numbers):
+                        n = (v if k % 4 == 0 and v <= 2**63 else
+                             hex(v) if k % 4 == 1 else
+                             f"0b{v:b}" if k % 4 == 2 else str(v))
+                        assert ok(ai, action=action, bits=bits, n=n) == hexa(model(v, bits), bits), \
+                            (action, bits, n)
+                    v = numbers[-1]
+                    assert ok(ai, action=action, bits=bits, n=hex(v), base=2) == \
+                        f"0b{model(v, bits):0{bits}b}\n", (action, bits)
+                    # A line of input for each number, in the output order.
+                    text = "".join(f"{x:#x}\n" for x in numbers)
+                    assert ok(ai, action=action, bits=bits, input=text) == \
+                        "".join(hexa(model(x, bits), bits) for x in numbers), (action, bits)
+            # A negative number is its two's complement in bits bits, and an
+            # octal number starts with 0.
+            assert ok(ai, action="rev", bits=8, n=-2) == "0x7f\n"
+            assert ok(ai, action="rev", bits=8, n="-0x80") == "0x01\n"
+            assert ok(ai, action="rev", bits=8, n="017") == "0xf0\n"
+            # The number of a line is its text up to a space, a tab or a
+            # carriage return, after spaces and tabs. Empty lines are
+            # skipped, and the last line needs no newline.
+            assert ok(ai, action="rev", bits=8,
+                      input="1 0.1.2\n\n  \t\n\t2\tx\r\n0x3 \r\n0b100") == \
+                "0x80\n0x40\n0xc0\n0x20\n"
+            # Lines of input from the output of debruijn: a sequence, a space
+            # and its address.
+            assert ok(ai, action="reenc", bits=64,
+                      input="0x021d16a7b37e4ae3 0.1.100.10548\n") == \
+                hexa(reenc(0x021d16a7b37e4ae3, 64), 64)
+            # An input that takes many steps of the loop, and its pages.
+            numbers = [rng.getrandbits(32) for _ in range(60000)]
+            want = "".join(hexa(reenc(x, 32), 32) for x in numbers)
+            text = "".join(f"{x}\n" for x in numbers)
+            assert ok(ai, action="reenc", bits=32, input=text) == want
+            assert ok(ai, action="reenc", bits=32, input=text, offset=len(want) - 11) == \
+                want[-11:]
+
+            # Refusals.
+            assert refused(ai, action="fft", bits=8, n=1) == \
+                "The action argument must be one of: enc, dec, reenc, rev."
+            for bits in (None, 0, 1, 3, 12, 512, "8"):
+                assert refused(ai, action="enc", n=1, **({} if bits is None else
+                                                         {"bits": bits})) == \
+                    "The bits argument must be 2, 4, 8, 16, 32, 64, 128 or 256.", bits
+            for numbers in ({}, {"n": 1, "input": "1"}):
+                assert refused(ai, action="enc", bits=8, **numbers) == \
+                    "Pass one number in n or lines in input.", numbers
+            assert refused(ai, action="enc", bits=8, n=1, base=10) == \
+                "The base argument must be 2 or 16."
+            assert refused(ai, action="enc", bits=8, input=5) == \
+                "The input argument must be a string."
+            assert refused(ai, action="enc", bits=8, n=[1]) == \
+                "The n argument must be a JSON integer or a string."
+            assert refused(ai, action="enc", bits=64, n=2**64 - 1) == \
+                "The n argument is a JSON integer over 18446744073709551614. Pass " \
+                "such a number as a string."
+            no_number = ("must be an integer without a + sign: hexadecimal after 0x, "
+                         "binary after 0b, octal after 0, else decimal.")
+            for n in ("", "+1", "0x", "12a", "1 2"):
+                assert refused(ai, action="enc", bits=8, n=n) == f"The n argument {no_number}", n
+            for n in (256, "-129", "0x100", "-" + "1" * 80):
+                assert refused(ai, action="enc", bits=8, n=n) == \
+                    "The n argument does not fit in 8 bits.", n
+            assert refused(ai, action="enc", bits=8, input="1\n\n0x1g\n") == \
+                f"The number of line 3 of input {no_number}"
+            assert refused(ai, action="enc", bits=8, input="1\n256\n") == \
+                "The number of line 2 of input does not fit in 8 bits."
+            assert refused(ai, action="enc", bits=8, n=1, other=1) == \
+                "other is not an argument of the tool."
+    print("bfft: each action at each width against a model, numbers in each notation, "
+          "negative numbers, lines of input with other text, an input of many steps and "
+          "its pages, refused actions, widths, numbers, lines and arguments: PASS")
+
+
 def check_godbolt(binary, up, godbolt):
     """The godbolt plugin (src/godbolt.c) against a local mock of Compiler
     Explorer (MockCE).
@@ -22920,6 +23085,8 @@ def main():
         os.path.join(os.path.dirname(binary), "debruijn.so")
     collatz = sys.argv[5] if len(sys.argv) > 5 else \
         os.path.join(os.path.dirname(binary), "collatz.so")
+    bfft = sys.argv[6] if len(sys.argv) > 6 else \
+        os.path.join(os.path.dirname(binary), "bfft.so")
     up = Upstream()
     try:
         for check in (check_legacy_session, check_protocols, check_chatgpt_configuration, check_chatgpt, check_auth_command, check_upstream_errors,
@@ -22955,6 +23122,7 @@ def main():
                       lambda binary, up: check_godbolt(binary, up, godbolt),
                       lambda binary, up: check_debruijn(binary, up, debruijn),
                       lambda binary, up: check_collatz(binary, up, collatz),
+                      lambda binary, up: check_bfft(binary, up, bfft),
                       check_classes,
                       check_shutdown,
                       check_watchdog, check_stalled_stderr):
