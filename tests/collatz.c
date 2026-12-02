@@ -14,7 +14,12 @@
  *  steps of the sequences themselves. The leaves of a tree are compared
  *  with a recursion over the words, and their classes are a partition of
  *  the class of the first word. The levels of a tree are compared with
- *  its open leaves. */
+ *  its open leaves.
+ *
+ *  Unit tests of the tapes of sequences in src/collatz_tape.c: the tame
+ *  and the protected starts of pseudorandom words are compared with the
+ *  cap rule in mpq numbers and with a count of the steps of 1 halving,
+ *  and the tame starts of sequences with the values M(n) of collatz_168. */
 #include <errno.h>
 #include <gmp.h>
 #include <stdbit.h>
@@ -23,6 +28,7 @@
 
 #include "check.h"
 #include "collatz.h"
+#include "collatz_tape.h"
 #include "collatz_word.h"
 
 enum {
@@ -808,6 +814,187 @@ check_all_levels (void)
 	collatz_word_levels_destroy(&l);
 }
 
+/* A tape of the tests: the cap rule in mpq numbers, and the place of the
+ * last step of 2 halvings.
+ */
+struct model {
+	mpq_t    c;        /* the cap while the start is tame */
+	uint64_t steps;
+	uint64_t tame;     /* the first steps that are tame */
+	uint64_t spaced;   /* the first steps that are protected */
+	uint64_t two;      /* 1 + the step of the last step of 2, or 0 */
+	uint32_t spacing;
+};
+
+/* Reads a step of @p v halvings into @p m. */
+static void
+model_push (struct model *m,
+            uint64_t      v)
+{
+	mpz_ptr const num = mpq_numref(m->c);
+	mpz_ptr const den = mpq_denref(m->c);
+
+	if (m->tame == m->steps && v == 1) {
+		mpz_mul_ui(num, num, 3);
+		mpz_mul_2exp(den, den, 1);
+		mpq_canonicalize(m->c);
+		if (mpq_cmp_ui(m->c, 1, 1) > 0)
+			mpq_set_ui(m->c, 1, 1);
+		++m->tame;
+	} else if (m->tame == m->steps && v == 2
+	           && mpq_cmp_ui(m->c, 2, 3) > 0) {
+		mpz_mul_ui(num, num, 3);
+		mpz_submul_ui(num, den, 2);
+		mpz_mul_2exp(den, den, 2);
+		mpq_canonicalize(m->c);
+		++m->tame;
+	}
+	if (m->spaced == m->steps
+	    && (v == 1
+	        || (v == 2 && (!m->two || m->steps - m->two >= m->spacing))))
+		++m->spaced;
+	if (v == 2)
+		m->two = m->steps + 1;
+	++m->steps;
+}
+
+/* Compares the tape @p t with the model @p m: the counts, and the cap
+ * N / 2^h with the cap of @p m while the start is tame.
+ */
+static void
+check_model (struct collatz_tape const *t,
+             struct model const        *m)
+{
+	CHECK(t->steps == m->steps && t->tame == m->tame
+	      && t->spaced == m->spaced);
+	if (t->tame != t->steps)
+		return;
+
+	mpq_t got;
+
+	mpq_init(got);
+	mpz_import(mpq_numref(got), (size_t)t->limbs, -1, sizeof *t->cap, 0, 0,
+	           t->cap);
+	mpz_mul_2exp(mpq_denref(got), mpq_denref(got), t->h);
+	CHECK(t->limbs >= 1 && t->cap[t->limbs - 1] && (t->cap[0] & 1));
+	CHECK(mpq_equal(got, m->c));
+	mpq_clear(got);
+}
+
+/* The tame and the protected starts of three kinds of pseudorandom words,
+ * with the spacings 1 to 5: steps of 1 to 4 halvings; long tame words,
+ * whose steps of 2 halvings come where the cap allows them; and the word
+ * with a step of 2 halvings wherever the cap allows it, whose cap is
+ * thousands of bits long.
+ */
+static void
+check_tape_words (void)
+{
+	static struct collatz_tape t;
+	struct model m = {};
+
+	CHECK(!collatz_tape_init(&t, 1));
+	mpq_init(m.c);
+	for (unsigned word = 0; word < 3000; ++word) {
+		unsigned const kind = word < 2000 ? 0 : word < 2990 ? 1 : 2;
+		uint64_t const len = kind == 2 ? 3000
+		                               : 1 + random64() % (kind ? 2000 : 300);
+		mp_size_t most = 1;
+
+		t.spacing = 1 + word % 5;
+		collatz_tape_rewind(&t);
+		mpq_set_ui(m.c, 1, 1);
+		m.steps = 0;
+		m.tame = 0;
+		m.spaced = 0;
+		m.two = 0;
+		m.spacing = t.spacing;
+		for (uint64_t i = 0; i < len; ++i) {
+			uint64_t const r = random64() % 100;
+			bool const over = mpq_cmp_ui(m.c, 2, 3) > 0;
+			uint64_t v = r < 70 ? 1 : r < 95 ? 2 : r < 98 ? 3 : 4;
+
+			if (kind)
+				v = over && (kind == 2 || r < 50) ? 2
+				    : kind == 1 && r == 99 ? 3 : 1;
+			CHECK(!collatz_tape_push(&t, v));
+			model_push(&m, v);
+			check_model(&t, &m);
+			if (t.limbs > most)
+				most = t.limbs;
+		}
+		for (mp_size_t i = t.limbs; i <= most; ++i)
+			CHECK(!t.cap[i]);
+		collatz_tape_rewind(&t);
+		CHECK(!t.steps && !t.tame && !t.spaced && !t.h && t.limbs == 1
+		      && t.cap[0] == 1 && t.ones == t.spacing);
+		for (mp_size_t i = 1; i <= most; ++i)
+			CHECK(!t.cap[i]);
+	}
+	mpq_clear(m.c);
+}
+
+/* Returns the steps of the tame start of the sequence of the odd number
+ * @p n, which is M(n) of collatz_168, read into @p t.
+ */
+static uint64_t
+tame_steps (struct collatz_tape *t,
+            uint64_t             n)
+{
+	mpz_t x;
+
+	mpz_init(x);
+	mpz_import(x, 1, -1, sizeof n, 0, 0, &n);
+	collatz_tape_rewind(t);
+	while (t->tame == t->steps && mpz_cmp_ui(x, 1)) {
+		mpz_mul_ui(x, x, 3);
+		mpz_add_ui(x, x, 1);
+
+		uint64_t const v = mpz_scan1(x, 0);
+
+		mpz_tdiv_q_2exp(x, x, v);
+		CHECK(!collatz_tape_push(t, v));
+	}
+	mpz_clear(x);
+	return t->tame;
+}
+
+/* The values of M(n) that collatz_168 lists, and the largest value for the
+ * odd numbers under 400000, 23 first at 256681. Then the limits of the
+ * arguments and of the cap.
+ */
+static void
+check_tape_sequences (void)
+{
+	static struct collatz_tape t;
+	static struct collatz_tape copy;
+	uint64_t most = 0;
+	uint64_t at = 0;
+
+	CHECK(!collatz_tape_init(&t, 1));
+	CHECK(tame_steps(&t, 31328169) == 37);
+	CHECK(tame_steps(&t, 3708151977) == 47);
+	CHECK(tame_steps(&t, UINT64_C(737914100713)) == 56);
+	CHECK(tame_steps(&t, UINT64_C(3254686900905)) == 53);
+	for (uint64_t n = 1; n < 400000; n += 2) {
+		uint64_t const steps = tame_steps(&t, n);
+
+		if (steps > most) {
+			most = steps;
+			at = n;
+		}
+	}
+	CHECK(most == 23 && at == 256681);
+
+	CHECK(collatz_tape_init(nullptr, 1) == EINVAL);
+	CHECK(collatz_tape_init(&t, 0) == EINVAL);
+	CHECK(!collatz_tape_init(&t, 2));
+	t.h = COLLATZ_TAPE_BITS - 1;
+	copy = t;
+	CHECK(collatz_tape_push(&t, 1) == ERANGE && !memcmp(&t, &copy, sizeof t));
+	CHECK(!collatz_tape_push(&t, 3) && t.steps == 1 && !t.tame && !t.spaced);
+}
+
 int
 main (void)
 {
@@ -817,5 +1004,7 @@ main (void)
 	check_words();
 	check_trees();
 	check_all_levels();
+	check_tape_words();
+	check_tape_sequences();
 	return check_report("collatz");
 }

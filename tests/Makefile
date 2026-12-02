@@ -279,16 +279,19 @@ check-ref: $Otests/ref
 check-debruijn: $Otests/debruijn
 	$<
 
-# Unit tests of the groups of 1 bits of a number, src/collatz.c, and of
-# the words of sequences, src/collatz_word.c, against the numbers
-# themselves and the mpz functions of libgmp.
+# Unit tests of the groups of 1 bits of a number, src/collatz.c, of the
+# words of sequences, src/collatz_word.c, and of their tapes,
+# src/collatz_tape.c, against the numbers themselves and the mpz and mpq
+# functions of libgmp.
 check-collatz: $Otests/collatz
 	$<
 
-$Otests/collatz: $Otests/collatz.c.o $Otests/src/collatz.c.o $Otests/src/collatz_word.c.o
+$Otests/collatz: $Otests/collatz.c.o $Otests/src/collatz.c.o $Otests/src/collatz_tape.c.o \
+                 $Otests/src/collatz_word.c.o
 	$(CC) $(TEST_FLAGS) $(CFLAGS) $(LDFLAGS) -o "$@" $^ $(GMP_LIBS)
 
-$Otests/collatz.c.o $Otests/src/collatz.c.o $Otests/src/collatz_word.c.o: CPPFLAGS += $(GMP_INCLUDES)
+$Otests/collatz.c.o $Otests/src/collatz.c.o $Otests/src/collatz_tape.c.o \
+$Otests/src/collatz_word.c.o: CPPFLAGS += $(GMP_INCLUDES)
 
 check-journal: $Otests/journal
 	@directory=$$(mktemp -d) || exit 1; \
