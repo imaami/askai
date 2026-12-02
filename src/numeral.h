@@ -7,9 +7,8 @@
  * sign: hexadecimal after 0x, binary after 0b, octal after 0, else
  * decimal. The plugins debruijn.so and bfft.so read and print their
  * numbers with these functions, so the output of one is the input of the
- * other. libgmp converts the digits of a number of more than 64 bits, with
- * its functions for limbs, which allocate no memory for numbers of this
- * size. No function of the module assigns to errno.
+ * other. The functions need no library but libc, so askai and the plugins
+ * can both link the module. No function of the module assigns to errno.
  */
 #ifndef ASKAI_SRC_NUMERAL_H_
 #define ASKAI_SRC_NUMERAL_H_

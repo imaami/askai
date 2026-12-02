@@ -1,20 +1,17 @@
 /** @file numeral.c
  *
- * The text of whole numbers of up to NUMERAL_BITS bits (numeral.h).
+ * The text of whole numbers of up to NUMERAL_BITS bits (numeral.h). The
+ * arithmetic of a number of more than 64 bits works on the 32-bit halves
+ * of its limbs, so that no product or quotient needs more than 64 bits.
  */
 #include <ctype.h>
 #include <errno.h>
-#include <gmp.h>
-#include <inttypes.h>
 #include <stdbit.h>
-#include <stdckdint.h>
 #include <string.h>
 
 #include "compat.h"
 #include "numeral.h"
 #include "util.h"
-
-static_assert(GMP_NAIL_BITS == 0 && GMP_NUMB_BITS <= 64, "the limbs of libgmp");
 
 unsigned
 numeral_width (uint64_t const *n)
@@ -67,15 +64,30 @@ numeral_base (struct cstr_view text)
 	}
 }
 
+/* Multiplies the number @p n by @p mul, from 2 to 16, and adds @p add, less
+ * than @p mul. Returns true if the result does not fit in NUMERAL_BITS bits.
+ */
+static bool
+numeral_mul_add (uint64_t *n,
+                 unsigned  mul,
+                 unsigned  add)
+{
+	uint64_t carry = add;
+	for (unsigned limb = 0; limb < NUMERAL_LIMBS; ++limb) {
+		uint64_t const low = (n[limb] & UINT32_MAX) * mul + carry;
+		uint64_t const high = (n[limb] >> 32) * mul + (low >> 32);
+		n[limb] = high << 32 | (low & UINT32_MAX);
+		carry = high >> 32;
+	}
+	return carry;
+}
+
 int
 numeral_read (uint64_t        *n,
               struct cstr_view text,
               unsigned         base,
               unsigned         bits)
 {
-	/* The digits of a number of 256 bits in each base, at most. */
-	static_assert(NUMERAL_BITS == 256, "the digits of each base");
-	static uint16_t const most[] = { [2] = 256, [8] = 86, [10] = 78, [16] = 64 };
 	memset(n, 0, NUMERAL_LIMBS * sizeof *n);
 	text = numeral_space(text);
 	bool const negative = text.len && *text.data == '-';
@@ -95,44 +107,19 @@ numeral_read (uint64_t        *n,
 		base = text.len && *text.data == '0' ? 8 : 10;
 	if (!text.len)
 		return EINVAL;
-	/* low is the number while it fits in 64 bits. digits is the digit
-	 * values without the zeros before them, which libgmp converts if the
-	 * number is over 64 bits. */
-	unsigned char digits[NUMERAL_BITS];
-	size_t count = 0;
-	uint64_t low = 0;
-	bool wide = false;
+	/* Every digit is checked, also after the number is too large. */
 	bool over = false;
 	for (size_t i = 0; i < text.len; ++i) {
 		unsigned const digit = util_hex_digit((unsigned char)text.data[i]);
-		if (digit >= base)
+		if (digit >= base) {
+			memset(n, 0, NUMERAL_LIMBS * sizeof *n);
 			return EINVAL;
-		if (!count && !digit)
-			continue;
-		if (count == most[base])
-			over = true;
-		else
-			digits[count++] = (unsigned char)digit;
-		wide = wide || ckd_mul(&low, low, base) || ckd_add(&low, low, digit);
-	}
-	if (over)
-		return negative && !bits ? EDOM : ERANGE;
-	n[0] = low;
-	if (wide) {
-		/* The most digits of a base are a number under 2^260.
-		 * mpn_set_str() needs one limb more than the number. */
-		mp_limb_t limbs[(260 + GMP_NUMB_BITS - 1) / GMP_NUMB_BITS + 1];
-		mp_size_t const used = mpn_set_str(limbs, digits, count, (int)base);
-		n[0] = 0;
-		for (mp_size_t k = 0; k < used; ++k) {
-			unsigned const bit = (unsigned)k * GMP_NUMB_BITS;
-			if (bit < NUMERAL_BITS) {
-				n[bit >> 6U] |= (uint64_t)limbs[k] << (bit & 63U);
-			} else if (limbs[k]) {
-				memset(n, 0, NUMERAL_LIMBS * sizeof *n);
-				return negative && !bits ? EDOM : ERANGE;
-			}
 		}
+		over = over || numeral_mul_add(n, base, digit);
+	}
+	if (over) {
+		memset(n, 0, NUMERAL_LIMBS * sizeof *n);
+		return negative && !bits ? EDOM : ERANGE;
 	}
 	if (!negative || !numeral_width(n))
 		return 0;
@@ -179,30 +166,31 @@ numeral_digits (uint64_t const *n,
 struct numeral_text
 numeral_decimal (uint64_t const *n)
 {
+	/* The number in 32-bit words, the lowest first. Each pass divides it
+	 * by 10^9 and writes the remainder as the next 9 digits from the
+	 * end, until the quotient is 0. */
+	uint32_t words[2 * NUMERAL_LIMBS];
+	for (unsigned k = 0; k < NUMERAL_LIMBS; ++k) {
+		words[2 * k] = (uint32_t)n[k];
+		words[2 * k + 1] = (uint32_t)(n[k] >> 32);
+	}
+	char digits[sizeof ((struct numeral_text *)nullptr)->text];
+	char *at = digits + sizeof digits;
+	for (unsigned top = 2 * NUMERAL_LIMBS; ; ) {
+		uint64_t rem = 0;
+		for (unsigned k = top; k--; ) {
+			rem = rem << 32 | words[k];
+			words[k] = (uint32_t)(rem / 1000000000U);
+			rem %= 1000000000U;
+		}
+		while (top && !words[top - 1])
+			--top;
+		for (unsigned i = 0; i < 9U && (top || rem || i == 0); ++i, rem /= 10U)
+			*--at = (char)('0' + rem % 10U);
+		if (!top)
+			break;
+	}
 	struct numeral_text ret = {};
-	if (numeral_width(n) <= 64U) {
-		uint32_t len = 0;
-		util_text_printf_(&len, ret.text, sizeof ret.text, "%" PRIu64, n[0]);
-		return ret;
-	}
-	/* The limbs of libgmp can be narrower than 64 bits. The top limb
-	 * that mpn_get_str() reads must not be 0. */
-	mp_limb_t limbs[NUMERAL_BITS / GMP_NUMB_BITS];
-	mp_size_t used = 0;
-	for (unsigned k = 0; k < array_size(limbs); ++k) {
-		unsigned const bit = k * GMP_NUMB_BITS;
-		limbs[k] = (mp_limb_t)(n[bit >> 6U] >> (bit & 63U));
-		if (limbs[k])
-			used = (mp_size_t)k + 1;
-	}
-	/* mpn_get_str() writes digit values, the highest first, and can
-	 * write zeros before them. It needs one byte more than the digits. */
-	unsigned char digits[sizeof ret.text];
-	size_t const count = mpn_get_str(digits, 10, limbs, used);
-	size_t zeros = 0;
-	while (zeros + 1 < count && !digits[zeros])
-		++zeros;
-	for (size_t i = zeros; i < count; ++i)
-		ret.text[i - zeros] = (char)('0' + digits[i]);
+	memcpy(ret.text, at, (size_t)(digits + sizeof digits - at));
 	return ret;
 }

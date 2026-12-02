@@ -29,7 +29,7 @@ direction for shared notes, stable members, and multiple execution routes.
 - C23 compiler
 - libcurl
 - json-c
-- GMP (for the plugins `bfft.so`, `collatz.so` and `debruijn.so`)
+- GMP (for the plugin `collatz.so`)
 - GNU Readline (for `askai-cli`)
 - utf8proc (for `askai-cli`)
 - OpenSSL 3.5 or later (libssl, libcrypto), and its `openssl` command for the
@@ -2271,9 +2271,8 @@ sequences of the orders 2 to 8. `make debruijn.so` builds it from
 orders 2 to 6, a sequence is one 64-bit number: the mask construction is in
 `src/debruijn.c` and the numeric ordering in `src/debruijn_order.c`. For the
 orders 7 and 8, a sequence is 128 or 256 bits in 64-bit limbs:
-`src/debruijn_wide.c` and `src/debruijn_wide_order.c`. The plugin links
-libgmp, which converts the digits of a number of more than 64 bits. The
-plugin has no options:
+`src/debruijn_wide.c` and `src/debruijn_wide_order.c`. It reads and prints
+numbers with `src/numeral.c`. The plugin has no options:
 
 ```json
 { "path": "/usr/libexec/askai/debruijn.so" }
@@ -2752,8 +2751,8 @@ pseudorandom number, and for `cylinders` and `levels` a set with `word`.
 experiments: transforms of numbers whose width is a power of two, like a
 fast Fourier transform, but with bits and exclusive or. `make bfft.so`
 builds it from `src/bfft_plugin.c` and the transforms in `src/bfft.c`. It
-reads and prints numbers with `src/numeral.c`, as `debruijn.so` does, and
-links libgmp for that. The plugin has no options:
+reads and prints numbers with `src/numeral.c`, as `debruijn.so` does. The
+plugin has no options:
 
 ```json
 { "path": "/usr/libexec/askai/bfft.so" }

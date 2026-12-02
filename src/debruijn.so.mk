@@ -13,6 +13,5 @@ override SRC_debruijn.so := \
 # The C start files would add both.
 override LIB_debruijn.so := \
   json-c                    \
-  gmp                       \
   -nostartfiles             \
   -Wl,-z,relro,-z,now
