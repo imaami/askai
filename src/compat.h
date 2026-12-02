@@ -12,6 +12,7 @@
 
 #undef HAVE_C23_BOOL
 #undef HAVE_C23_NULLPTR
+#undef HAVE_C23_TYPEOF
 
 #if __STDC_VERSION__ >= 202000L
 # if gcc_at_least_version(13,1) || clang_at_least_version(15)
@@ -19,6 +20,7 @@
 # endif
 # if gcc_at_least_version(13,1) || clang_at_least_version(16)
 #  define HAVE_C23_NULLPTR
+#  define HAVE_C23_TYPEOF
 # endif
 #endif // __STDC_VERSION__ >= 202000L
 
@@ -30,8 +32,17 @@
 # define nullptr NULL
 #endif
 
+// Before C23, gcc has the keyword typeof in its gnu modes only, and clang
+// has it in its gnu modes as an extension that -Wpedantic warns of. Both
+// have __typeof__, the same operator, in every mode.
+#if !defined HAVE_C23_TYPEOF \
+    && (defined __clang__ || (defined __GNUC__ && defined __STRICT_ANSI__))
+# define typeof __typeof__
+#endif
+
 #undef HAVE_C23_BOOL
 #undef HAVE_C23_NULLPTR
+#undef HAVE_C23_TYPEOF
 
 // These whine about C23 when compiling C23
 #if __STDC_VERSION__ >= 202000L
