@@ -358,9 +358,12 @@ static force_inline size_t
 dstr_len (struct dstr const *const ds)
 {
 	if (ds) {
-		if (dstr_is_sso(ds))
-			return dstr_sso_len(ds);
-		if (dstr_is_ptr(ds) && ds->mem.ptr[0] && ds->mem.ptr[1])
+		size_t m = ds->sso.meta;
+
+		if (m < sizeof *ds)
+			return sizeof ds->sso.str - m;
+
+		if ((m & DSTR_PTR_FLAG) && ds->mem.ptr[0])
 			return dstr_ptr_len(ds);
 	}
 	return 0U;
@@ -405,10 +408,12 @@ static force_inline size_t
 dstr_space_left (struct dstr const *const ds)
 {
 	if (ds) {
-		if (dstr_is_sso(ds))
-			return dstr_sso_space_left(ds);
+		size_t m = ds->sso.meta;
 
-		if (dstr_is_ptr(ds) && ds->mem.ptr[0] && ds->mem.ptr[1])
+		if (m < sizeof *ds)
+			return m;
+
+		if ((m & DSTR_PTR_FLAG) && ds->mem.ptr[0])
 			return dstr_ptr_space_left(ds);
 	}
 	return 0U;
