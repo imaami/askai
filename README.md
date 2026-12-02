@@ -2437,7 +2437,7 @@ The output of an action is its result alone, as the output of a calculator:
 | `rows` | the number of each step in binary, and then the number after the last step; the highest 0 bit of a gap is printed as `t` for a touch and as `c` for a carry |
 | `images` | for each step the row of the number, two rows with the images of the groups, the product, and an empty line; then the number after the last step |
 | `number` | the number of the step `first`, in hexadecimal, such as `0x1b` |
-| `profile` | a name and a value on a line, for the steps of the output: `low`, `first`, `steps`, `stop`, `halvings`, the sum of each count, `start_bits`, `start_ones`, `start_groups`, `end_bits`, `end_ones`, `end_groups`, `peak_bits`, `peak_step` and `descent` |
+| `profile` | a name and a value on a line, for the steps of the output: `low`, `first`, `steps`, `stop`, `halvings`, the sum of each count, `start_bits`, `start_ones`, `start_groups`, `end_bits`, `end_ones`, `end_groups`, `peak_bits`, `peak_step`, `descent`, `tame` and `protected` |
 | `chains` | a line for each kind and length of a chain in the numbers of the steps: `bottom` or `inner`, `c` if a carry enters the chain and `-` if none does, the length, and the count of those chains, with a tab between two |
 | `cylinders` | a line for each leaf of the tree of `word`: the numbers whose sequence starts with the steps of a word, and whether the number after those steps is less |
 | `levels` | a line for each number of steps after `word`: the count of the open words of that many steps, and the share of their classes among the odd numbers |
@@ -2524,6 +2524,18 @@ parts of a sequence make the output for the whole:
   first step, or `-` if no number up to the number after the last step is.
   With `first:0`, the sequence is below its start for the first time after
   that many steps: 37 for 27.
+- `tame`, `protected`: the first steps of the output whose halvings stay in
+  two languages. Each is `steps` if no step of the output ends it.
+  - `tame` follows the cap rule of the rStation paper collatz_168. A cap c
+    is 1 before the first step. A step of 1 halving makes
+    c = min(1, 3c/2), and a step of 2 halvings needs c > 2/3 and makes
+    c = (3c - 2)/4. Any other step ends the tame steps. A sequence whose
+    steps were all tame would be a tame divergent sequence of that paper.
+    The paper lists M(31328169) = 37, and `profile` with `n:31328169`
+    prints `tame` 37.
+  - `protected` ends at a step of 3 or more halvings, and at a step of 2
+    halvings with fewer than `spacing` steps of 1 halving since the last
+    step of 2. `spacing` is 1 by default and at most 65536.
 
 A chain is one group of one bit, or several such groups in a row with a gap
 of one 0 bit between two: the bits `10101`. Its length is the number of its

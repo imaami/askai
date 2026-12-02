@@ -20937,6 +20937,34 @@ def collatz_totals(rows, plus):
             zip(*(collatz_tally(x, plus) for _, x, _, _, _ in rows))] or [0] * 11
 
 
+def collatz_tame(word):
+    """The first steps of a word of halvings that keep a cap c defined, the
+    rule of the rStation paper collatz_168: c is 1, a step of 1 halving
+    makes c = min(1, 3c/2), and a step of 2 needs c > 2/3 and makes c =
+    (3c - 2)/4."""
+    c = fractions.Fraction(1)
+    for k, v in enumerate(word):
+        if v == 1:
+            c = min(fractions.Fraction(1), 3 * c / 2)
+        elif v == 2 and c > fractions.Fraction(2, 3):
+            c = (3 * c - 2) / 4
+        else:
+            return k
+    return len(word)
+
+
+def collatz_protected(word, spacing=1):
+    """The first steps of a word of halvings before a step of 3 or more
+    halvings, or of 2 halvings with fewer than @p spacing steps of 1 since
+    the last step of 2."""
+    last = None
+    for k, v in enumerate(word):
+        if v not in (1, 2) or (v == 2 and last is not None and k - last - 1 < spacing):
+            return k
+        last = k if v == 2 else last
+    return len(word)
+
+
 def collatz_sums(n, **how):
     rows, _, _, halvings = collatz_steps(n, **how)
     totals = collatz_totals(rows, how.get("plus", 1))
@@ -20953,7 +20981,7 @@ def collatz_table(n, columns=COLLATZ_COLUMNS[:9] + COLLATZ_COLUMNS[-1:], **how):
                    for t, x, _, v, _ in collatz_steps(n, **how)[0])
 
 
-def collatz_profile(n, **how):
+def collatz_profile(n, spacing=1, **how):
     """The output of profile: the numbers of the output are the numbers of
     its steps and the number after the last step."""
     plus = how.get("plus", 1)
@@ -20969,9 +20997,11 @@ def collatz_profile(n, **how):
     values += zip(COLLATZ_COLUMNS[1:12], collatz_totals(rows, plus))
     for name, x in (("start", numbers[0]), ("end", last)):
         values += zip((f"{name}_bits", f"{name}_ones", f"{name}_groups"), collatz_tally(x, plus))
+    word = [v for _, _, _, v, _ in rows]
     values += [("peak_bits", max(numbers).bit_length()),
                ("peak_step", first + numbers.index(max(numbers))),
-               ("descent", first + less[0] if less else "-")]
+               ("descent", first + less[0] if less else "-"),
+               ("tame", collatz_tame(word)), ("protected", collatz_protected(word, spacing))]
     return "".join(f"{name:<14}{value}\n" for name, value in values)
 
 
@@ -21246,7 +21276,7 @@ def check_collatz(binary, up, collatz):
                 "rows": ways("steps", "abs"),
                 "images": ways("steps", "abs"),
                 "number": ways(),
-                "profile": ways("steps"),
+                "profile": ways("steps", "spacing"),
                 "chains": ways("steps"),
                 "cylinders": [["word", "repeat", "depth", "first", "count", "offset"]],
                 "levels": [["word", "repeat", "depth", "first", "count", "offset"]]}, takes
@@ -21301,7 +21331,21 @@ def check_collatz(binary, up, collatz):
                 "extra         66\nstart_bits    5\nstart_ones    4\n"
                 "start_groups  2\nend_bits      1\nend_ones      1\n"
                 "end_groups    1\npeak_bits     12\npeak_step     32\n"
-                "descent       37\n")
+                "descent       37\ntame          7\nprotected     7\n")
+            # The halvings of 27 are 1, 2, 1, 1, 1, 1, 2, 2: the cap is 1/4
+            # after the second 2, too small for another 2, and the two 2s in
+            # a row end protected. M(31328169) = 37 in the rStation paper
+            # collatz_168. The longest protected start of the odd numbers
+            # under 20000, with the spacings 1 to 4.
+            assert ok(ai, action="profile", n=31328169) == collatz_profile(31328169) and \
+                "\ntame          37\n" in ok(ai, action="profile", n=31328169)
+            longest = max(range(1, 20000, 2),
+                          key=lambda x: collatz_protected([r[3] for r in collatz_steps(x)[0]]))
+            for spacing in range(1, 5):
+                assert ok(ai, action="profile", n=longest, spacing=spacing) == \
+                    collatz_profile(longest, spacing=spacing), (longest, spacing)
+            assert ok(ai, action="profile", n=27, triple=True).endswith(
+                "tame          0\nprotected     0\n")
             assert ok(ai, action="number", n=27, first=32) == f"{3077:#x}\n" and \
                 ok(ai, action="number", n=27, first=37) == f"{23:#x}\n"
             # The chains of 27: 0b11011 has none, and step 1 is 0b101001,
@@ -21438,8 +21482,9 @@ def check_collatz(binary, up, collatz):
                 halvings = ok(ai, action="table", columns=["halvings"], steps=6, n=high,
                               low=line[4]).split()
                 assert halvings[:5] == list(map(str, word)) and int(halvings[5]) >= 3, high
-                assert int(ok(ai, action="profile", steps=6, n=high, low=line[4])
-                           .split("descent")[1]) <= 6, high
+                assert int(dict(row.split() for row in ok(
+                    ai, action="profile", steps=6, n=high, low=line[4]).splitlines())
+                           ["descent"]) <= 6, high
 
             # levels: the open words of the tree of the empty word by their
             # steps, and their share of the odd numbers. 367/4096 of the odd
@@ -21711,6 +21756,7 @@ def check_collatz(binary, up, collatz):
             low_long = "The number is over 65536 bits with the bits of low below it."
             limits = ("first must be a whole number from 0, and steps a whole number from 1, "
                       "each at most 18446744073709551614.")
+            spacing = "spacing must be a whole number from 1 to 65536."
             random = ("bits must be a whole number from 1 to 65536, and seed a whole number "
                       "from 0 to 18446744073709551614.")
             no_columns = ("The columns argument must be an array of 1 to 16 of: " +
@@ -21870,6 +21916,9 @@ def check_collatz(binary, up, collatz):
                      "cylinders takes no argument bits."),
                     ({"action": "cylinders", "triple": True},
                      "cylinders takes no argument triple."),
+                    ({"action": "profile", "n": 27, "spacing": 0}, spacing),
+                    ({"action": "profile", "n": 27, "spacing": 65537}, spacing),
+                    ({"action": "profile", "n": 27, "spacing": "2"}, spacing),
                     ({"action": "sums"}, "sums needs the argument n."),
                     ({"action": "number", "seed": 4}, "number needs the argument n."),
                     ({"action": "sum", "n": 27},
@@ -21885,7 +21934,8 @@ def check_collatz(binary, up, collatz):
                 assert got == text if text else "offset" in got, (arguments, got)
     print("collatz: sums, table, groups, rows, images and number against outputs of "
           "collatz.c and against a model, for a part of the steps, with abs and without "
-          "+ 1; the columns of table, profile for the parts of a sequence, chains; "
+          "+ 1; the columns of table, profile for the parts of a sequence, its tame and "
+          "protected steps; chains; "
           "cylinders and levels against models of the words, and the sequences of the "
           "numbers of a class; numbers in each notation, binary digits with repeats, low bits "
           "below a number, pseudorandom numbers; calls of many slices, a "

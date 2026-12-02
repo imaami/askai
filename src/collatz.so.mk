@@ -1,6 +1,7 @@
 override SRC_collatz.so := \
   collatz_plugin.c         \
   collatz.c                \
+  collatz_tape.c           \
   collatz_word.c           \
   plugin_out.c
 

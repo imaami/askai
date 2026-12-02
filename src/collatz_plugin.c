@@ -37,8 +37,9 @@
  *   the 0 bits that were removed from n, the first step, the number of
  *   steps, whether the last number is 1, the halvings, the sum of every
  *   count, three counts of the first number and of the number after the
- *   last step, the largest number, and the first step whose number is less
- *   than the first number (collatz_plugin_call_profile()).
+ *   last step, the largest number, the first step whose number is less
+ *   than the first number, and the first steps whose halvings are tame
+ *   and protected (collatz_plugin_call_profile()).
  * - chains: a line for each kind and length of a chain that the numbers of
  *   the steps contain, with the count of those chains
  *   (collatz_plugin_call_chains()).
@@ -76,8 +77,9 @@
  * times are in the comments of collatz_plugin_call_print(),
  * collatz_plugin_call_leaves() and collatz_plugin_call_levels(). The
  * memory of a call is one struct collatz_plugin_call, and for rows and
- * images the two rows, for chains the counts of the chains, for cylinders
- * and levels the tree, and for levels the counts of the open words. The
+ * images the two rows, for chains the counts of the chains, for profile
+ * the tape (src/collatz_tape.h), for cylinders and levels the tree, and
+ * for levels the counts of the open words. The
  * plugin defines no options and creates no instances. check_collatz
  * (tests/askai.py) runs it.
  */
@@ -91,6 +93,7 @@
 
 #include "clk.h"
 #include "collatz.h"
+#include "collatz_tape.h"
 #include "collatz_word.h"
 #include "compat.h"
 #include "jb.h"
@@ -132,6 +135,8 @@ enum {
 	/* columns of a row, at most: the four rows of a step of images are
 	 * less than half of the bytes that a step of the loop can copy */
 	COLLATZ_PLUGIN_WIDTH   = LOOP_STEP_COPY / 8 - 2,
+	/* the spacing of protected words, at most (collatz_tape.h) */
+	COLLATZ_PLUGIN_SPACING = 1 << 16,
 	/* the first leaf of the output of cylinders, at most: the call
 	 * passes the leaves before it one by one, a thousand million of
 	 * them in about 20 seconds */
@@ -155,6 +160,13 @@ static_assert(COLLATZ_PLUGIN_COLUMNS * (UTIL_DECIMAL + 1)
 static_assert(COLLATZ_PLUGIN_LIMBS - COLLATZ_WORD_LIMBS >= 0
               && COLLATZ_WORD_STEPS == 2048 && COLLATZ_WORD_BITS == 4096,
               "the numbers of a word in the limbs of a call, and the texts");
+/* g tame steps make a number more than 2^(0.3349 g - 0.75) times as large,
+ * and the cap of a tape needs at most 1.25 g + 3 bits at a step
+ * (collatz_tape.h). A call fails at a number of more than
+ * COLLATZ_PLUGIN_LONGEST bits, before the cap is too long. */
+static_assert(((COLLATZ_PLUGIN_LONGEST + 1) * 100 / 33 + 1) * 5 / 4 + 3
+              <= COLLATZ_TAPE_BITS && COLLATZ_PLUGIN_SPACING == 65536,
+              "the cap of the tame start of a tape, and the texts");
 
 /* The arguments of the tool: X(ID, name). */
 #define COLLATZ_PLUGIN_ARG_LIST(X) \
@@ -173,6 +185,7 @@ static_assert(COLLATZ_PLUGIN_LIMBS - COLLATZ_WORD_LIMBS >= 0
         X(COUNT,  "count")         \
         X(ABS,    "abs")           \
         X(COLUMNS, "columns")      \
+        X(SPACING, "spacing")      \
         X(OFFSET, "offset")
 
 #define COLLATZ_PLUGIN_ARG_ENUM(id, ...) COLLATZ_PLUGIN_ARG_##id,
@@ -214,7 +227,7 @@ enum : uint32_t {
         X(ROWS,      "rows",      A(N) | A(STEPS) | A(ABS))        \
         X(IMAGES,    "images",    A(N) | A(STEPS) | A(ABS))        \
         X(NUMBER,    "number",    A(N))                            \
-        X(PROFILE,   "profile",   A(N) | A(STEPS))                 \
+        X(PROFILE,   "profile",   A(N) | A(STEPS) | A(SPACING))    \
         X(CHAINS,    "chains",    A(N) | A(STEPS))                 \
         X(CYLINDERS, "cylinders", A(WORD) | A(REPEAT) | A(DEPTH)   \
                                   | A(COUNT))                      \
@@ -726,6 +739,8 @@ struct collatz_plugin_call {
 	struct collatz_word_tree   *tree;
 	/* For levels: the levels of tree. Else nullptr. */
 	struct collatz_word_levels *levels;
+	/* For profile: the tape of the steps of the output. Else nullptr. */
+	struct collatz_tape        *tape;
 	/* The first step of the output, and the step after its last step.
 	 * For cylinders and levels, the first line and the line after the
 	 * last one, where the lines of the whole output are numbered from
@@ -813,7 +828,7 @@ collatz_plugin_call_create (struct mcp_slot            *slot,
 }
 
 /* Frees the call @p *p_call with its rows, its counts of chains, its
- * levels and its tree, and sets @p *p_call to nullptr.
+ * tape, its levels and its tree, and sets @p *p_call to nullptr.
  */
 static void
 collatz_plugin_call_destroy (struct collatz_plugin_call **p_call)
@@ -826,6 +841,8 @@ collatz_plugin_call_destroy (struct collatz_plugin_call **p_call)
 	c->rows = nullptr;
 	free(c->chains);
 	c->chains = nullptr;
+	free(c->tape);
+	c->tape = nullptr;
 	collatz_word_levels_destroy(&c->levels);
 	free(c->tree);
 	c->tree = nullptr;
@@ -1505,6 +1522,17 @@ collatz_plugin_call_words (struct collatz_plugin_call *c,
 	return e;
 }
 
+/* Stores a tape of no steps, with the spacing @p spacing, in the call
+ * @p c. Returns 0, or ENOMEM.
+ */
+static int
+collatz_plugin_call_tape (struct collatz_plugin_call *c,
+                          uint32_t                    spacing)
+{
+	c->tape = malloc(sizeof *c->tape);
+	return c->tape ? collatz_tape_init(c->tape, spacing) : ENOMEM;
+}
+
 /* Appends a line of sums or of profile to the output of @p c: @p name in
  * a column of @p column bytes, and @p value, which is at most UTIL_DECIMAL
  * bytes long.
@@ -1577,6 +1605,9 @@ collatz_plugin_call_sums (struct collatz_plugin_call *c)
  * - descent: the first step whose number is less than the number of the
  *   first step, or - if no number up to the number after the last step
  *   is.
+ * - tame, protected: the first steps of the output whose halvings are tame,
+ *   and those that are protected with the spacing of the call
+ *   (collatz_tape.h). Each is steps if no step of the output ends it.
  */
 static void
 collatz_plugin_call_profile (struct collatz_plugin_call *c)
@@ -1623,6 +1654,9 @@ collatz_plugin_call_profile (struct collatz_plugin_call *c)
 	else
 		collatz_plugin_call_sum(c, COLUMN, CSTR_VIEW("descent"),
 		                        c->descent);
+	collatz_plugin_call_sum(c, COLUMN, CSTR_VIEW("tame"), c->tape->tame);
+	collatz_plugin_call_sum(c, COLUMN, CSTR_VIEW("protected"),
+	                        c->tape->spaced);
 }
 
 /* Returns a negative number, 0 or a positive number as the number of
@@ -1893,6 +1927,8 @@ collatz_plugin_call_print (struct collatz_plugin_call *c)
 		c->total[i] += c->s.tally[i];
 	c->halvings += low;
 	e = collatz_plugin_call_advance(c, low);
+	if (!e && c->tape)
+		e = collatz_tape_push(c->tape, low);
 	if (e)
 		return e;
 
@@ -2074,7 +2110,13 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"number after the last step), peak_bits and peak_step (the "
 		"largest number of the output, and its step), descent (the "
 		"first step whose number is less than the number of step "
-		"first, or -). chains: a line for each kind and length of a "
+		"first, or -), tame (the first steps whose halvings keep a cap "
+		"c defined, after the rStation paper collatz_168: c is 1, a "
+		"step of 1 halving makes c = min(1, 3c/2), a step of 2 needs c "
+		"> 2/3 and makes c = (3c - 2)/4), protected (the first steps "
+		"before a step of 3 or more halvings, or of 2 halvings after "
+		"fewer than spacing steps of 1 since a step of 2). chains: a "
+		"line for each kind and length of a "
 		"chain in the numbers of the steps, with tabs: bottom or "
 		"inner, c if a carry enters the chain, else -, length, count. "
 		"A chain is groups of one bit in a row with a gap of one 0 bit "
@@ -2182,6 +2224,11 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"next number is bits + extra - halvings bits long, with ones + "
 		"lone0 - carry 1 bits in groups + middle + free - lone0 - "
 		"carry groups, and 1 more group with triple.\"}",
+	[COLLATZ_PLUGIN_ARG_SPACING] =
+		"{\"type\":\"integer\",\"minimum\":1,\"maximum\":65536,"
+		"\"default\":1,"
+		"\"description\":\"For profile: the fewest steps of 1 halving "
+		"between two steps of 2 halvings in the steps of protected.\"}",
 	[COLLATZ_PLUGIN_ARG_OFFSET] =
 		"{\"type\":\"integer\",\"minimum\":0,"
 		"\"description\":\"" TOOL_OFFSET_ABOUT "\"}",
@@ -2461,6 +2508,18 @@ collatz_plugin_start (struct mcp_slot    *slot,
 		mcp_slot_tell(slot, names, TOOL_FAILED);
 		return;
 	}
+
+	uint64_t const spacing =
+		seen & A(SPACING) ? jb_count(of[COLLATZ_PLUGIN_ARG_SPACING],
+		                             COLLATZ_PLUGIN_SPACING)
+		                  : 1;
+
+	if (!spacing) {
+		mcp_slot_tell(slot, CSTR_VIEW(
+			"spacing must be a whole number from 1 to 65536."),
+		              TOOL_FAILED);
+		return;
+	}
 	if (mcp_slot_offset(slot, args))
 		return;
 
@@ -2482,6 +2541,8 @@ collatz_plugin_start (struct mcp_slot    *slot,
 	                               of[COLLATZ_PLUGIN_ARG_LOW])
 	    : collatz_plugin_call_words(c, of[COLLATZ_PLUGIN_ARG_WORD],
 	                                (uint32_t)repeat, (uint32_t)depth);
+	if (!e && action == COLLATZ_PLUGIN_PROFILE)
+		e = collatz_plugin_call_tape(c, (uint32_t)spacing);
 	if (e) {
 		struct cstr_view text = {};
 
