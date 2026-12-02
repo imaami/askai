@@ -2415,6 +2415,11 @@ pseudorandom odd number of `bits` bits, from 1 to 65536. The same `bits`,
 `seed` and `runs` are the same number in every call. `seed` is 0 by default.
 With `runs:true`, the number is long runs of 1 bits and of 0 bits in turn.
 `action:"number"` prints the number, so that another program can read it.
+It prints it in the base `base`, from 2 to 36 and 16 by default, with the
+digits 0 to 9 and a to z: after `0b` in the base 2, `0` in the base 8 and
+`0x` in the base 16, so that the output in the bases 2, 8, 10 and 16 is a
+number for `n`. In the base 6, a digit of 3n depends only on that digit of
+n and the digit below it: no carry passes more than one digit.
 
 After `0b`, the binary digits can be items with spaces between them: `1^5`
 is 5 copies of the digit, and `(10)^5` is 5 copies of the digits in the
@@ -2436,7 +2441,7 @@ The output of an action is its result alone, as the output of a calculator:
 | `groups` | a line for each group of the number of each step: the step, the position of the lowest bit, the length, `c` if a carry enters the group and `-` if none does, the gap above the group, and the event at the gap or `-` at the top group, with a tab between two |
 | `rows` | the number of each step in binary, and then the number after the last step; the highest 0 bit of a gap is printed as `t` for a touch and as `c` for a carry |
 | `images` | for each step the row of the number, two rows with the images of the groups, the product, and an empty line; then the number after the last step |
-| `number` | the number of the step `first`, in hexadecimal, such as `0x1b` |
+| `number` | the number of the step `first` in the base `base`, 16 by default, such as `0x1b` |
 | `profile` | a name and a value on a line, for the steps of the output: `low`, `first`, `steps`, `stop`, `halvings`, the sum of each count, `start_bits`, `start_ones`, `start_groups`, `end_bits`, `end_ones`, `end_groups`, `peak_bits`, `peak_step`, `descent`, `tame` and `protected` |
 | `chains` | a line for each kind and length of a chain in the numbers of the steps: `bottom` or `inner`, `c` if a carry enters the chain and `-` if none does, the length, and the count of those chains, with a tab between two |
 | `cylinders` | a line for each leaf of the tree of `word`: the numbers whose sequence starts with the steps of a word, and whether the number after those steps is less |

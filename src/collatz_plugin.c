@@ -32,7 +32,8 @@
  * - images: for each step the row of the number, two rows with the images
  *   of its groups, the product, and an empty line. Then the number after
  *   the last step.
- * - number: the number of the step first, in hexadecimal.
+ * - number: the number of the step first, in the base of the argument
+ *   base, 16 by default.
  * - profile: a name and a value on a line, for the steps of the output:
  *   the 0 bits that were removed from n, the first step, the number of
  *   steps, whether the last number is 1, the halvings, the sum of every
@@ -141,9 +142,9 @@ enum {
 	 * passes the leaves before it one by one, a thousand million of
 	 * them in about 20 seconds */
 	COLLATZ_PLUGIN_PASSED  = 1000000000,
-	/* limbs of a number of the levels of a tree, at most: the bits of
-	 * the modulus of a class, and three limbs (collatz_word.c) */
-	COLLATZ_PLUGIN_WIDE    = COLLATZ_WORD_BITS / GMP_NUMB_BITS + 3,
+	/* the largest base of the output of number, with the digits 0 to 9
+	 * and a to z */
+	COLLATZ_PLUGIN_BASE    = 36,
 	/* nanoseconds of a slice in step(): TASK_SLICE_NS of src/task.h */
 	COLLATZ_PLUGIN_SLICE   = 250000,
 	/* nanoseconds of the slice in start(), which runs in the step of the
@@ -165,7 +166,8 @@ static_assert(COLLATZ_PLUGIN_LIMBS - COLLATZ_WORD_LIMBS >= 0
  * (collatz_tape.h). A call fails at a number of more than
  * COLLATZ_PLUGIN_LONGEST bits, before the cap is too long. */
 static_assert(((COLLATZ_PLUGIN_LONGEST + 1) * 100 / 33 + 1) * 5 / 4 + 3
-              <= COLLATZ_TAPE_BITS && COLLATZ_PLUGIN_SPACING == 65536,
+              <= COLLATZ_TAPE_BITS && COLLATZ_PLUGIN_SPACING == 65536
+              && COLLATZ_PLUGIN_BASE == 36,
               "the cap of the tame start of a tape, and the texts");
 
 /* The arguments of the tool: X(ID, name). */
@@ -186,6 +188,7 @@ static_assert(((COLLATZ_PLUGIN_LONGEST + 1) * 100 / 33 + 1) * 5 / 4 + 3
         X(ABS,    "abs")           \
         X(COLUMNS, "columns")      \
         X(SPACING, "spacing")      \
+        X(BASE,   "base")          \
         X(OFFSET, "offset")
 
 #define COLLATZ_PLUGIN_ARG_ENUM(id, ...) COLLATZ_PLUGIN_ARG_##id,
@@ -226,7 +229,7 @@ enum : uint32_t {
         X(GROUPS,    "groups",    A(N) | A(STEPS) | A(ABS))        \
         X(ROWS,      "rows",      A(N) | A(STEPS) | A(ABS))        \
         X(IMAGES,    "images",    A(N) | A(STEPS) | A(ABS))        \
-        X(NUMBER,    "number",    A(N))                            \
+        X(NUMBER,    "number",    A(N) | A(BASE))                  \
         X(PROFILE,   "profile",   A(N) | A(STEPS) | A(SPACING))    \
         X(CHAINS,    "chains",    A(N) | A(STEPS))                 \
         X(CYLINDERS, "cylinders", A(WORD) | A(REPEAT) | A(DEPTH)   \
@@ -235,7 +238,7 @@ enum : uint32_t {
                                   | A(COUNT))
 
 #define COLLATZ_PLUGIN_ACTION_ENUM(id, ...) COLLATZ_PLUGIN_##id,
-enum collatz_plugin_action : uint16_t {
+enum collatz_plugin_action : uint32_t {
 	COLLATZ_PLUGIN_ACTION_LIST(COLLATZ_PLUGIN_ACTION_ENUM)
 	COLLATZ_PLUGIN_ACTIONS,
 };
@@ -708,7 +711,7 @@ struct collatz_plugin_at {
 };
 
 /* What the next slice of a call does first. */
-enum collatz_plugin_phase : uint16_t {
+enum collatz_plugin_phase : uint32_t {
 	/* multiplies the numbers of the steps before first, without output */
 	COLLATZ_PLUGIN_PHASE_SEEK,
 	/* multiplies the numbers of the rows, for the width of the rows */
@@ -771,6 +774,7 @@ struct collatz_plugin_call {
 	/* The arguments of COLLATZ_PLUGIN_TOGGLES that are true, as bits of
 	 * A(). */
 	uint32_t                    on;
+	uint32_t                    base;     /* of the output of number */
 	enum collatz_plugin_action  action;
 	enum collatz_plugin_phase   phase;
 	/* The columns of a line of table, as places in
@@ -791,8 +795,9 @@ struct collatz_plugin_call {
 
 /* Returns a new call of the action @p action in @p slot. The output of
  * the call is the steps from @p first to the step before @p end, @p on is
- * the arguments of COLLATZ_PLUGIN_TOGGLES that are true, and @p columns is
- * the COLLATZ_PLUGIN_COLUMNS columns of a line of table. The new call
+ * the arguments of COLLATZ_PLUGIN_TOGGLES that are true, @p base is the
+ * base of the output of number, and @p columns is the
+ * COLLATZ_PLUGIN_COLUMNS columns of a line of table. The new call
  * contains no number: collatz_plugin_call_read() stores the number.
  * Returns nullptr and stores the error number in @p *e if memory runs out,
  * or if @p slot is nullptr.
@@ -801,6 +806,7 @@ static struct collatz_plugin_call *
 collatz_plugin_call_create (struct mcp_slot            *slot,
                             enum collatz_plugin_action  action,
                             uint32_t                    on,
+                            uint32_t                    base,
                             uint64_t                    first,
                             uint64_t                    end,
                             uint8_t const              *columns,
@@ -819,6 +825,7 @@ collatz_plugin_call_create (struct mcp_slot            *slot,
 		.end     = end,
 		.descent = UINT64_MAX,
 		.on      = on,
+		.base    = base,
 		.action  = action,
 		.out     = plugin_out(slot),
 	};
@@ -1351,36 +1358,57 @@ collatz_plugin_call_leaves (struct collatz_plugin_call *c)
 	return 0;
 }
 
-/* Appends the @p limbs limbs at @p n in decimal to the output of @p c.
- * @p limbs is at most COLLATZ_PLUGIN_WIDE. The limbs are changed: libgmp
- * divides the number by 10^19 until it is 0, and each remainder is 19
- * digits.
+/* Appends the @p limbs limbs at @p n to the output of @p c in the base
+ * @p base, from 2 to COLLATZ_PLUGIN_BASE, with the digits 0 to 9 and a to
+ * z: after 0b in the base 2, after 0 in the base 8 and after 0x in the base
+ * 16, as in the notation of n. The limbs are changed if the base is not a
+ * power of 2 (mpn_get_str()). If memory for the digits runs out, c->out.e
+ * is ENOMEM, and no byte is appended from then on.
  */
 static void
-collatz_plugin_call_decimal (struct collatz_plugin_call *c,
-                             mp_ptr                      n,
-                             mp_size_t                   limbs)
+collatz_plugin_call_radix (struct collatz_plugin_call *c,
+                           mp_ptr                      n,
+                           mp_size_t                   limbs,
+                           uint32_t                    base)
 {
-	char text[COLLATZ_PLUGIN_WIDE * UTIL_DECIMAL];
-	char *const end = text + sizeof text;
-	char *at = end;
+	static char const digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+	static struct cstr_view const notes[] = {
+		[2]  = CSTR_VIEW_INIT("0b"),
+		[8]  = CSTR_VIEW_INIT("0"),
+		[16] = CSTR_VIEW_INIT("0x"),
+	};
+	static_assert(sizeof digits == COLLATZ_PLUGIN_BASE + 1,
+	              "a digit for each value");
 
 	while (limbs && !n[limbs - 1])
 		--limbs;
-	while (limbs) {
-		mp_limb_t const part = mpn_divrem_1(
-			n, 0, n, limbs, UINT64_C(10000000000000000000));
-		char *const from = at - util_decimal(at, part, 0).len;
-
-		/* A part below the highest one is all of its 19 digits. */
-		if (!n[limbs - 1])
-			--limbs;
-		at -= limbs ? COLLATZ_PLUGIN_CHUNK : (size_t)(at - from);
-		memset(at, '0', (size_t)(from - at));
+	if (base < array_size(notes))
+		collatz_plugin_call_put(c, notes[base].data, notes[base].len);
+	if (!limbs) {
+		collatz_plugin_call_put(c, "0", 1);
+		return;
 	}
-	if (at == end)
-		*--at = '0';
-	collatz_plugin_call_put(c, at, (size_t)(end - at));
+
+	/* mpn_get_str() writes the value of each digit, with zeros before
+	 * the first one, into room for the digits and one byte more. */
+	size_t const room = mpn_sizeinbase(n, limbs, (int)base) + 1;
+	unsigned char *const text = c->out.e ? nullptr : malloc(room);
+
+	if (!text) {
+		if (!c->out.e)
+			c->out.e = ENOMEM;
+		return;
+	}
+
+	size_t const len = mpn_get_str(text, (int)base, n, limbs);
+	size_t skip = 0;
+
+	while (skip < len - 1 && !text[skip])
+		++skip;
+	for (size_t i = skip; i < len; ++i)
+		text[i] = (unsigned char)digits[text[i]];
+	collatz_plugin_call_put(c, (char const *)text + skip, len - skip);
+	free(text);
 }
 
 /* Appends the line of the level of the levels of @p c to the output of
@@ -1416,14 +1444,14 @@ collatz_plugin_call_level (struct collatz_plugin_call *c)
 	 * they are the copies that the divisions and the multiplications
 	 * change. */
 	mpn_copyi(c->n, l->count, l->width);
-	collatz_plugin_call_decimal(c, c->n, l->width);
+	collatz_plugin_call_radix(c, c->n, l->width, 10);
 	if (!l->share[0]) {
 		collatz_plugin_call_put(c, "\t0\t0\n", 5);
 		return;
 	}
 	collatz_plugin_call_put(c, "\t", 1);
 	mpn_copyi(c->n, l->share, l->width);
-	collatz_plugin_call_decimal(c, c->n, l->width);
+	collatz_plugin_call_radix(c, c->n, l->width, 10);
 	collatz_plugin_call_put(c, "/2^", 3);
 
 	/* The share is under 1, so N 10^11 / 2^E is under 10^11, and the
@@ -1788,7 +1816,7 @@ collatz_plugin_call_seek (struct collatz_plugin_call *c)
 
 	switch (c->action) {
 	case COLLATZ_PLUGIN_NUMBER:
-		collatz_plugin_call_hex(c, c->n, c->at.limbs);
+		collatz_plugin_call_radix(c, c->n, c->at.limbs, c->base);
 		collatz_plugin_call_put(c, "\n", 1);
 		c->phase = COLLATZ_PLUGIN_PHASE_DONE;
 		break;
@@ -2101,7 +2129,8 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"the images of the groups (groups 0, 2, 4 in the first row; "
 		"groups 1, 3, 5 and the + 1 in the second), the product, and "
 		"an empty line. Then the number after the last step. number: "
-		"the number of step first, in hexadecimal. profile: a name and "
+		"the number of step first in the base base, such as 0x1b in "
+		"the default base 16. profile: a name and "
 		"a value on a line: low (the 0 bits removed from n), first, "
 		"steps, stop (one if the number after the last step is 1, else "
 		"steps), halvings, the sum of each count from bits to extra "
@@ -2229,6 +2258,13 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"\"default\":1,"
 		"\"description\":\"For profile: the fewest steps of 1 halving "
 		"between two steps of 2 halvings in the steps of protected.\"}",
+	[COLLATZ_PLUGIN_ARG_BASE] =
+		"{\"type\":\"integer\",\"minimum\":2,\"maximum\":36,"
+		"\"default\":16,"
+		"\"description\":\"For number: the base of the output, with "
+		"the digits 0 to 9 and a to z, after 0b in the base 2, 0 in the "
+		"base 8 and 0x in the base 16. The output in the base 2, 8, 10 "
+		"or 16 is a number for n.\"}",
 	[COLLATZ_PLUGIN_ARG_OFFSET] =
 		"{\"type\":\"integer\",\"minimum\":0,"
 		"\"description\":\"" TOOL_OFFSET_ABOUT "\"}",
@@ -2520,6 +2556,18 @@ collatz_plugin_start (struct mcp_slot    *slot,
 		              TOOL_FAILED);
 		return;
 	}
+
+	uint64_t const base =
+		seen & A(BASE) ? jb_count(of[COLLATZ_PLUGIN_ARG_BASE],
+		                          COLLATZ_PLUGIN_BASE)
+		               : 16;
+
+	if (base < 2) {
+		mcp_slot_tell(slot, CSTR_VIEW(
+			"base must be a whole number from 2 to 36."),
+		              TOOL_FAILED);
+		return;
+	}
 	if (mcp_slot_offset(slot, args))
 		return;
 
@@ -2528,7 +2576,8 @@ collatz_plugin_start (struct mcp_slot    *slot,
 	struct collatz_plugin_call *c = !own ? nullptr :
 		collatz_plugin_call_create(slot,
 		                           (enum collatz_plugin_action)action,
-		                           on, first, end, columns, &e);
+		                           on, (uint32_t)base, first, end,
+		                           columns, &e);
 
 	if (!c) {
 		mcp_slot_fail(slot, e);

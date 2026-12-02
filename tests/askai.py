@@ -21182,6 +21182,15 @@ def collatz_levels(word=(), repeat=1, depth=0, first=0, count=None):
     return "".join(lines[first:None if count is None else first + count])
 
 
+def collatz_radix(n, base):
+    """The number @p n in the base @p base as the action number prints it."""
+    digits = ""
+    while n:
+        n, digit = divmod(n, base)
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"[digit] + digits
+    return {2: "0b", 8: "0", 16: "0x"}.get(base, "") + (digits or "0")
+
+
 def collatz_random(bits, seed=0, runs=False):
     """The pseudorandom number of the tool collatz (collatz_plugin_random(),
     src/collatz_plugin.c): 64 bits of SplitMix64 for each 64 bits of the
@@ -21275,7 +21284,7 @@ def check_collatz(binary, up, collatz):
                 "groups": ways("steps", "abs"),
                 "rows": ways("steps", "abs"),
                 "images": ways("steps", "abs"),
-                "number": ways(),
+                "number": ways("base"),
                 "profile": ways("steps", "spacing"),
                 "chains": ways("steps"),
                 "cylinders": [["word", "repeat", "depth", "first", "count", "offset"]],
@@ -21320,6 +21329,18 @@ def check_collatz(binary, up, collatz):
                 "   1000111\n  11c1c11\n10100001\n")
             assert ok(ai, action="number", n=27) == "0x1b\n"
             assert ok(ai, action="number", n=27, first=3) == "0x2f\n"
+            # number in other bases, for 27 and for a pseudorandom number of
+            # 1000 bits in each base from 2 to 36. The output in the base 2,
+            # 8, 10 or 16 is a number for n.
+            for base, text in ((2, "0b11011"), (3, "1000"), (6, "43"), (8, "033"),
+                               (10, "27"), (16, "0x1b"), (36, "r")):
+                assert ok(ai, action="number", n=27, base=base) == text + "\n", base
+            big = collatz_random(1000, 5)
+            for base in range(2, 37):
+                text = ok(ai, action="number", bits=1000, seed=5, base=base)
+                assert text == collatz_radix(big, base) + "\n", base
+                if base in (2, 8, 10, 16):
+                    assert ok(ai, action="number", n=text.strip()) == f"{big:#x}\n", base
             # The largest number of the sequence of 27 is 3077 at step 32, and
             # the first number under 27 is 23 at step 37.
             assert ok(ai, action="profile", n=27) == (
@@ -21757,6 +21778,7 @@ def check_collatz(binary, up, collatz):
             limits = ("first must be a whole number from 0, and steps a whole number from 1, "
                       "each at most 18446744073709551614.")
             spacing = "spacing must be a whole number from 1 to 65536."
+            base = "base must be a whole number from 2 to 36."
             random = ("bits must be a whole number from 1 to 65536, and seed a whole number "
                       "from 0 to 18446744073709551614.")
             no_columns = ("The columns argument must be an array of 1 to 16 of: " +
@@ -21916,6 +21938,9 @@ def check_collatz(binary, up, collatz):
                      "cylinders takes no argument bits."),
                     ({"action": "cylinders", "triple": True},
                      "cylinders takes no argument triple."),
+                    ({"action": "number", "n": 27, "base": 1}, base),
+                    ({"action": "number", "n": 27, "base": 37}, base),
+                    ({"action": "number", "n": 27, "base": "16"}, base),
                     ({"action": "profile", "n": 27, "spacing": 0}, spacing),
                     ({"action": "profile", "n": 27, "spacing": 65537}, spacing),
                     ({"action": "profile", "n": 27, "spacing": "2"}, spacing),
@@ -21937,7 +21962,8 @@ def check_collatz(binary, up, collatz):
           "+ 1; the columns of table, profile for the parts of a sequence, its tame and "
           "protected steps; chains; "
           "cylinders and levels against models of the words, and the sequences of the "
-          "numbers of a class; numbers in each notation, binary digits with repeats, low bits "
+          "numbers of a class; numbers in each notation and in the bases 2 to 36, binary "
+          "digits with repeats, low bits "
           "below a number, pseudorandom numbers; calls of many slices, a "
           "closed connection; integers that json-c cut in the calls of an AI; refused "
           "numbers, limits and arguments: PASS")
