@@ -49,7 +49,7 @@
  *
  * A number in a string is of up to 256 bits, in the notation that
  * strtoll() reads with the base 0, but without a + sign
- * (debruijn_plugin_number()): hexadecimal after 0x, binary after 0b, octal
+ * (numeral_read() of src/numeral.h): hexadecimal after 0x, binary after 0b, octal
  * after 0, else decimal. seq and each mask of addr are such numbers, and
  * rank, mask, rot and first are JSON integers or such numbers. A prefix on
  * the leftmost mask of an address is the base of all its masks, so
@@ -58,9 +58,7 @@
  * sequence or mask: 2^n bits for a sequence of order n, which then needs
  * the argument order, and 2^(n-1) - 1 bits for a mask that expands a
  * sequence of order n. rank, mask, rot and first are not negative. The
- * sequences in the output are hexadecimal. libgmp converts the digits of a
- * number to limbs and the limbs of a rank to decimal digits, with its
- * functions for limbs, which allocate no memory for numbers of this size.
+ * sequences in the output are hexadecimal, and the ranks are decimal.
  *
  * seq can be a sequence in any rotation. An action rotates seq to start
  * with its n zero bits (debruijn_normalize()) before the library reads it,
@@ -72,12 +70,9 @@
  * and a call ends before its start() returns. check_debruijn
  * (tests/askai.py) runs it.
  */
-#include <ctype.h>
 #include <errno.h>
-#include <gmp.h>
 #include <inttypes.h>
 #include <stdbit.h>
-#include <stdckdint.h>
 #include <stdint.h>
 
 #include <json-c/json.h>
@@ -86,6 +81,7 @@
 #include "debruijn.h"
 #include "debruijn_wide.h"
 #include "jb.h"
+#include "numeral.h"
 #include "plugin.h"
 #include "plugin_out.h"
 #include "util.h"
@@ -96,12 +92,11 @@ PLUGIN_MANIFEST(.name = "debruijn", .tools = { "debruijn" });
 enum {
 	DEBRUIJN_PLUGIN_LIMIT = 64,     /* the default of the argument limit */
 	DEBRUIJN_PLUGIN_LINE  = 160,    /* bytes of a line of the output, at most */
-	DEBRUIJN_PLUGIN_BITS  = 64 * DEBRUIJN_WIDE_LIMBS,
-	                                /* bits of a number, at most */
 	DEBRUIJN_PLUGIN_DEPTH = DEBRUIJN_WIDE_MAX_ORDER - DEBRUIJN_MIN_ORDER,
 	                                /* masks in an address, at most */
 };
-static_assert(GMP_NAIL_BITS == 0 && GMP_NUMB_BITS <= 64, "the limbs of libgmp");
+static_assert(sizeof (struct debruijn_wide) == NUMERAL_LIMBS * sizeof (uint64_t),
+              "a number of src/numeral.h is a wide number");
 
 /* The arguments of the tool: X(ID, name). */
 #define DEBRUIJN_PLUGIN_ARG_LIST(X) \
@@ -240,26 +235,15 @@ debruijn_plugin_masks (unsigned order)
 	return (UINT64_C(1) << ((1U << (order - 1U)) - 1U)) - 1U;
 }
 
-/* Returns the number whose @p bits lowest bits are set, at most 256. */
-static struct debruijn_wide
-debruijn_plugin_ones (unsigned bits)
-{
-	struct debruijn_wide ones = {};
-	for (unsigned limb = 0; bits; ++limb) {
-		unsigned const part = bits < 64U ? bits : 64U;
-		ones.limb[limb] = UINT64_MAX >> (64U - part);
-		bits -= part;
-	}
-	return ones;
-}
-
 /* Returns the largest rank of the order @p order from 2 to 8: the
  * sequences of an order are 2^(2^(order-1) - order).
  */
 static struct debruijn_wide
 debruijn_plugin_ranks (unsigned order)
 {
-	return debruijn_plugin_ones((1U << (order - 1U)) - order);
+	struct debruijn_wide ranks;
+	numeral_ones(ranks.limb, (1U << (order - 1U)) - order);
+	return ranks;
 }
 
 /* Returns true if @p a is over @p b. */
@@ -273,218 +257,20 @@ debruijn_plugin_over (struct debruijn_wide const *a,
 	return a->limb[limb] > b->limb[limb];
 }
 
-/* Returns the bit width of @p n: 0 for 0, else the index of its highest
- * set bit plus 1.
- */
-static unsigned
-debruijn_plugin_width (struct debruijn_wide const *n)
-{
-	unsigned limb = DEBRUIJN_WIDE_LIMBS - 1;
-	while (limb && !n->limb[limb])
-		--limb;
-	return 64U * limb + stdc_bit_width(n->limb[limb]);
-}
-
-/* The digits of a number and a NUL: at most the 78 decimal digits of a
- * number of 256 bits.
- */
-struct debruijn_plugin_text {
-	char text[80];
-};
-
 /* Returns the hexadecimal digits of @p n at the width of the order
  * @p order: a digit for each 4 of the 2^order bits of a sequence. A number
  * that is wider is returned with all its digits, and so is a number of an
  * order under 2, which is the order of no sequence.
  */
-static struct debruijn_plugin_text
+static struct numeral_text
 debruijn_plugin_hex (struct debruijn_wide const *n,
                      unsigned                    order)
 {
-	unsigned const needed = (debruijn_plugin_width(n) + 3U) >> 2U;
-	unsigned const fixed = order >= DEBRUIJN_MIN_ORDER ? 1U << order >> 2U : 1U;
-	struct debruijn_plugin_text ret = {};
-	/* From the last digit back, 16 digits of each limb. */
-	char *at = &ret.text[needed > fixed ? needed : fixed];
-	for (unsigned limb = 0; at > ret.text; ++limb) {
-		uint64_t value = n->limb[limb];
-		for (unsigned i = 0; i < 16U && at > ret.text; ++i, value >>= 4U)
-			*--at = "0123456789abcdef"[value & 15U];
-	}
-	return ret;
-}
-
-/* Returns the decimal digits of @p n. libgmp converts a number of more
- * than 64 bits.
- */
-static struct debruijn_plugin_text
-debruijn_plugin_decimal (struct debruijn_wide const *n)
-{
-	struct debruijn_plugin_text ret = {};
-	if (debruijn_plugin_width(n) <= 64U) {
-		uint32_t len = 0;
-		util_text_printf_(&len, ret.text, sizeof ret.text, "%" PRIu64, n->limb[0]);
-		return ret;
-	}
-	/* The limbs of libgmp can be narrower than 64 bits. The top limb
-	 * that mpn_get_str() reads must not be 0. */
-	mp_limb_t limbs[DEBRUIJN_PLUGIN_BITS / GMP_NUMB_BITS];
-	mp_size_t used = 0;
-	for (unsigned k = 0; k < array_size(limbs); ++k) {
-		unsigned const bit = k * GMP_NUMB_BITS;
-		limbs[k] = (mp_limb_t)(n->limb[bit >> 6U] >> (bit & 63U));
-		if (limbs[k])
-			used = (mp_size_t)k + 1;
-	}
-	/* mpn_get_str() writes digit values, the highest first, and can
-	 * write zeros before them. It needs one byte more than the digits. */
-	unsigned char digits[sizeof ret.text];
-	size_t const count = mpn_get_str(digits, 10, limbs, used);
-	size_t zeros = 0;
-	while (zeros + 1 < count && !digits[zeros])
-		++zeros;
-	for (size_t i = zeros; i < count; ++i)
-		ret.text[i - zeros] = (char)('0' + digits[i]);
-	return ret;
-}
-
-/* Drops the white space that strtoll() skips from the start of @p text. */
-static struct cstr_view
-debruijn_plugin_space (struct cstr_view text)
-{
-	while (text.len && isspace((unsigned char)*text.data)) {
-		++text.data;
-		--text.len;
-	}
-	return text;
-}
-
-/* Returns the base of the prefix of the number at the start of @p text,
- * after white space and a minus sign: 16 for 0x, 2 for 0b and 8 for a 0
- * before a digit. Returns 0 for a number without a prefix, such as 0.
- */
-static unsigned
-debruijn_plugin_base (struct cstr_view text)
-{
-	text = debruijn_plugin_space(text);
-	if (text.len && *text.data == '-')
-		text = cstr_view_slice(text, 1, SIZE_MAX);
-	if (text.len < 2 || *text.data != '0')
-		return 0;
-	switch (text.data[1]) {
-	case 'x':
-	case 'X':
-		return 16;
-	case 'b':
-	case 'B':
-		return 2;
-	default:
-		return isdigit((unsigned char)text.data[1]) ? 8 : 0;
-	}
-}
-
-/* Returns the number @p text of up to 256 bits, in the notation that
- * strtoll() reads in the base @p base: 0, 2, 8, 10 or 16. White space can
- * precede the number, but a + sign cannot. With the base 0, the prefix of
- * the number is the base: hexadecimal after 0x, binary after 0b, octal
- * after 0, else decimal. A number in the base 16 can start with 0x, and
- * one in the base 2 with 0b. A negative number stands for its two's
- * complement in @p bits bits, from 1 to 256.
- *
- * Stores 0 in @p *e, or EINVAL if @p text is not one number from its start
- * to its end, EDOM for a negative number of any size if @p bits is 0,
- * ERANGE for another number of more than 256 bits, or EOVERFLOW for a
- * negative number under -2^(bits-1), whose two's complement does not fit
- * in @p bits bits. Returns 0 with an error.
- */
-static struct debruijn_wide
-debruijn_plugin_number (struct cstr_view  text,
-                        unsigned          base,
-                        unsigned          bits,
-                        int              *e)
-{
-	/* The digits of a number of 256 bits in each base, at most. */
-	static uint16_t const most[] = { [2] = 256, [8] = 86, [10] = 78, [16] = 64 };
-	struct debruijn_wide ret = {};
-	*e = EINVAL;
-	text = debruijn_plugin_space(text);
-	bool const negative = text.len && *text.data == '-';
-	text = cstr_view_slice(text, negative, SIZE_MAX);
-	/* A prefix is 0x or 0b before a digit of its base. Without the digit,
-	 * strtoll() reads the 0 alone, and the letter ends the number. */
-	if (text.len > 2 && *text.data == '0') {
-		char const letter = (char)(text.data[1] | 0x20);
-		unsigned const prefix = 16U * (letter == 'x') + 2U * (letter == 'b');
-		if (prefix && (!base || base == prefix) &&
-		    util_hex_digit((unsigned char)text.data[2]) < prefix) {
-			base = prefix;
-			text = cstr_view_slice(text, 2, SIZE_MAX);
-		}
-	}
-	if (!base)
-		base = text.len && *text.data == '0' ? 8 : 10;
-	if (!text.len)
-		return ret;
-	/* low is the number while it fits in 64 bits. digits is the digit
-	 * values without the zeros before them, which libgmp converts if the
-	 * number is over 64 bits. */
-	unsigned char digits[DEBRUIJN_PLUGIN_BITS];
-	size_t n = 0;
-	uint64_t low = 0;
-	bool wide = false;
-	bool over = false;
-	for (size_t i = 0; i < text.len; ++i) {
-		unsigned const digit = util_hex_digit((unsigned char)text.data[i]);
-		if (digit >= base)
-			return ret;
-		if (!n && !digit)
-			continue;
-		if (n == most[base])
-			over = true;
-		else
-			digits[n++] = (unsigned char)digit;
-		wide = wide || ckd_mul(&low, low, base) || ckd_add(&low, low, digit);
-	}
-	*e = negative && !bits ? EDOM : ERANGE;
-	if (over)
-		return ret;
-	ret.limb[0] = low;
-	if (wide) {
-		/* The most digits of a base are a number under 2^260.
-		 * mpn_set_str() needs one limb more than the number. */
-		mp_limb_t limbs[(260 + GMP_NUMB_BITS - 1) / GMP_NUMB_BITS + 1];
-		mp_size_t const used = mpn_set_str(limbs, digits, n, (int)base);
-		ret = (struct debruijn_wide){};
-		for (mp_size_t k = 0; k < used; ++k) {
-			unsigned const bit = (unsigned)k * GMP_NUMB_BITS;
-			if (bit < DEBRUIJN_PLUGIN_BITS)
-				ret.limb[bit >> 6U] |= (uint64_t)limbs[k] << (bit & 63U);
-			else if (limbs[k])
-				return (struct debruijn_wide){};
-		}
-	}
-	*e = 0;
-	if (!negative || !debruijn_plugin_width(&ret))
-		return ret;
-	*e = EDOM;
-	if (!bits)
-		return (struct debruijn_wide){};
-	/* 2^bits minus the number is the number minus 1 with its bits
-	 * inverted, if the number minus 1 is under 2^(bits-1). */
-	for (unsigned limb = 0; limb < DEBRUIJN_WIDE_LIMBS && !ret.limb[limb]--; ++limb)
-		;
-	*e = EOVERFLOW;
-	if (debruijn_plugin_width(&ret) >= bits)
-		return (struct debruijn_wide){};
-	struct debruijn_wide const ones = debruijn_plugin_ones(bits);
-	for (unsigned limb = 0; limb < DEBRUIJN_WIDE_LIMBS; ++limb)
-		ret.limb[limb] = ~ret.limb[limb] & ones.limb[limb];
-	*e = 0;
-	return ret;
+	return numeral_digits(n->limb, 4, order >= DEBRUIJN_MIN_ORDER ? 1U << order >> 2U : 1U);
 }
 
 /* Reads the address @p text, 1 to 6 masks with a dot between two, each a
- * number as debruijn_plugin_number() reads it, into @p masks. A prefix on
+ * number as numeral_read() reads it, into @p masks. A prefix on
  * the leftmost mask is the base of all the masks. Without it, each mask is
  * read in the base of its own prefix. Stores the number of masks in
  * @p *n. Returns 0 or EINVAL.
@@ -494,7 +280,7 @@ debruijn_plugin_address (struct cstr_view  text,
                          uint64_t          masks[static DEBRUIJN_PLUGIN_DEPTH],
                          unsigned         *n)
 {
-	unsigned const base = debruijn_plugin_base(text);
+	unsigned const base = numeral_base(text);
 	*n = 0;
 	for (struct cstr_view part = {}; text.len || !*n; ) {
 		if (*n == DEBRUIJN_PLUGIN_DEPTH)
@@ -508,10 +294,9 @@ debruijn_plugin_address (struct cstr_view  text,
 		}
 		/* Mask n expands a sequence of order n + 2, and is
 		 * 2^(n+1) - 1 bits wide. */
-		int e;
-		struct debruijn_wide const value =
-			debruijn_plugin_number(part, *n ? base : 0, (1U << (*n + 1U)) - 1U, &e);
-		if (e || debruijn_plugin_width(&value) > 64U)
+		struct debruijn_wide value;
+		int const e = numeral_read(value.limb, part, *n ? base : 0, (1U << (*n + 1U)) - 1U);
+		if (e || numeral_width(value.limb) > 64U)
 			return EINVAL;
 		masks[(*n)++] = value.limb[0];
 	}
@@ -528,7 +313,7 @@ debruijn_plugin_address (struct cstr_view  text,
 static unsigned
 debruijn_plugin_order (struct debruijn_wide const *seq)
 {
-	unsigned const width = debruijn_plugin_width(seq);
+	unsigned const width = numeral_width(seq->limb);
 	return stdc_bit_width(width - (width > 2U) - (width == 2U && seq->limb[0] == 2U));
 }
 
@@ -540,7 +325,7 @@ debruijn_plugin_no_sequence (struct mcp_slot            *slot,
                              struct debruijn_wide const *seq,
                              unsigned                    order)
 {
-	struct debruijn_plugin_text const hex = debruijn_plugin_hex(seq, order);
+	struct numeral_text const hex = debruijn_plugin_hex(seq, order);
 	if (order >= DEBRUIJN_MIN_ORDER)
 		mcp_slot_tellf(slot, TOOL_FAILED, "0x%s is no sequence of order %u.", hex.text, order);
 	else
@@ -549,7 +334,7 @@ debruijn_plugin_no_sequence (struct mcp_slot            *slot,
 }
 
 /* Returns the refusal of a seq for the error @p e of
- * debruijn_plugin_number().
+ * numeral_read().
  */
 static struct cstr_view
 debruijn_plugin_no_number (int e)
@@ -580,7 +365,7 @@ debruijn_plugin_normalize (struct debruijn_wide *seq,
 {
 	if (order > DEBRUIJN_MAX_ORDER)
 		return debruijn_wide_normalize(seq, order);
-	return debruijn_plugin_width(seq) > 64U ? EINVAL : debruijn_normalize(&seq->limb[0], order);
+	return numeral_width(seq->limb) > 64U ? EINVAL : debruijn_normalize(&seq->limb[0], order);
 }
 
 /* Stores in @p *child the child of @p seed of the order @p order, from 2
@@ -665,11 +450,11 @@ debruijn_plugin_ordered (unsigned                    order,
                          void                       *arg)
 {
 	if (order > DEBRUIJN_MAX_ORDER ||
-	    (order == DEBRUIJN_MAX_ORDER && debruijn_plugin_width(first)))
+	    (order == DEBRUIJN_MAX_ORDER && numeral_width(first->limb)))
 		return debruijn_wide_ordered(order, first, limit, emit, arg);
 	/* debruijn_ordered() emits nothing from a rank past the last. */
 	struct debruijn_plugin_emit to = { emit, arg };
-	return debruijn_ordered(order, debruijn_plugin_width(first) > 32U ? UINT32_MAX
+	return debruijn_ordered(order, numeral_width(first->limb) > 32U ? UINT32_MAX
 	                                                                 : (unsigned)first->limb[0],
 	                        limit, debruijn_plugin_narrow, &to);
 }
@@ -725,7 +510,7 @@ debruijn_plugin_rank (struct plugin_out          *out,
 	}
 	rank.limb[0] += narrow;
 	out->e = e;
-	debruijn_plugin_line(out, "%s\n", debruijn_plugin_decimal(&rank).text);
+	debruijn_plugin_line(out, "%s\n", numeral_decimal(rank.limb).text);
 	debruijn_plugin_end(out);
 }
 
@@ -906,7 +691,8 @@ debruijn_plugin_cycles_ (struct plugin_out          *out,
 	struct debruijn_wide const copy = *seq;
 	unsigned const bits = 1U << order;
 	/* A set bit of left is an index that is in no cycle yet. */
-	struct debruijn_wide left = debruijn_plugin_ones(bits);
+	struct debruijn_wide left;
+	numeral_ones(left.limb, bits);
 	for (unsigned limb = 0; limb < (bits + 63U) >> 6U; ) {
 		if (!left.limb[limb]) {
 			++limb;
@@ -969,7 +755,7 @@ debruijn_plugin_uint (struct json_object const *val,
 }
 
 /* Stores the whole number @p val in @p *n and returns 0: a JSON integer
- * from 0, or a string of a number as debruijn_plugin_number() reads it,
+ * from 0, or a string of a number as numeral_read() reads it,
  * without a minus sign. A number of more than 256 bits is stored as
  * 2^256 - 1, which is over the largest value of every argument and past
  * the last row of every list. Otherwise returns EINVAL. The caller refuses
@@ -983,11 +769,10 @@ debruijn_plugin_whole (struct json_object   *val,
 	*n = (struct debruijn_wide){};
 	if (!json_object_is_type(val, json_type_string))
 		return jb_uint_checked(val, UINT64_MAX, &n->limb[0]);
-	int e;
-	*n = debruijn_plugin_number(jb_view(val), 0, 0, &e);
+	int const e = numeral_read(n->limb, jb_view(val), 0, 0);
 	if (e != ERANGE)
 		return e ? EINVAL : 0;
-	*n = debruijn_plugin_ones(DEBRUIJN_PLUGIN_BITS);
+	numeral_ones(n->limb, NUMERAL_BITS);
 	return 0;
 }
 
@@ -1028,7 +813,7 @@ debruijn_plugin_upto (struct mcp_slot            *slot,
 		return debruijn_plugin_cut(slot, of, arg) ? EINVAL : 0;
 	mcp_slot_tellf(slot, TOOL_FAILED, "The %s argument must be a whole number from 0 to %s for "
 	               "order %u.", debruijn_plugin_arg_names[arg].data,
-	               debruijn_plugin_decimal(max).text, order);
+	               numeral_decimal(max->limb).text, order);
 	return EINVAL;
 }
 
@@ -1269,9 +1054,8 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 	} else if (needs & A(SEQ)) {
 		/* A sequence of order n is 2^n bits long. Without order, the
 		 * place of the sign bit of a negative number is unknown. */
-		int e;
-		seq = debruijn_plugin_number(jb_view(of[DEBRUIJN_PLUGIN_ARG_SEQ]), 0,
-		                             given ? 1U << order : 0, &e);
+		int const e = numeral_read(seq.limb, jb_view(of[DEBRUIJN_PLUGIN_ARG_SEQ]), 0,
+		                           given ? 1U << order : 0);
 		if (e) {
 			mcp_slot_tell(slot, debruijn_plugin_no_number(e), TOOL_FAILED);
 			return;
@@ -1336,7 +1120,7 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 	case DEBRUIJN_PLUGIN_CHILDREN:
 		/* A mask is under 2^63, so a first of more than 64 bits is past
 		 * the last mask, as UINT64_MAX is. */
-		if (debruijn_plugin_width(&first) > 64U)
+		if (numeral_width(first.limb) > 64U)
 			first.limb[0] = UINT64_MAX;
 		debruijn_plugin_children(&out, &normal, order, first.limb[0], limit);
 		break;
@@ -1351,7 +1135,7 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 		 * that argument. number is still the rank, because rank takes
 		 * neither mask nor rot. */
 		if (needs & A(RANK)) {
-			debruijn_plugin_line(&out, "%s\n", debruijn_plugin_decimal(&number).text);
+			debruijn_plugin_line(&out, "%s\n", numeral_decimal(number.limb).text);
 			debruijn_plugin_end(&out);
 		} else {
 			debruijn_plugin_rank(&out, &normal, order);
