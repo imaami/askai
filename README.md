@@ -2256,6 +2256,16 @@ A call with two of the forms is refused. The root is no address: pass it as
 `seq:"0x3"` or as `order:2, rank:0`. `unrank` takes `order` and `rank` only,
 and `ordered` takes no sequence.
 
+In place of `seq`, `input` is lines that each start with a sequence, such
+as the output of `children` or `ordered`: the text of a line up to its
+first space, tab or carriage return, after spaces and tabs. A line without
+text is skipped. The action runs for each sequence as for `seq`, with the
+other arguments of the call, and the output is the outputs in the order of
+the lines. A refusal of a sequence starts with its line, as in `Line 2 of
+input: 0x1e is no sequence of order 3.` A call with `input` reads the lines
+in slices of a quarter of a millisecond, so `rank` of 2048 sequences of
+order 6 takes about 0.2 seconds of many short steps.
+
 `seq`, and each mask of `addr`, is a number of up to 256 bits in the
 notation that `strtoll()` reads with the base 0, but without a `+` sign:
 hexadecimal after `0x`, binary after `0b`, octal after `0`, and else
@@ -2363,7 +2373,7 @@ reads after i with `rot:0`. For `0x09af` the lines are 15, 7, 11, 5, 10, 13,
 An action refuses an argument that it does not use, and a number that is no
 sequence of its order in any rotation. The definition of the tool lists the
 arguments of each action in `_meta.askai.takes`, with a set for each form
-of the sequence of the action.
+of the sequence of the action, `input` included.
 
 ### The collatz plugin
 

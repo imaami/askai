@@ -5,6 +5,7 @@ override SRC_debruijn.so := \
   debruijn_wide.c           \
   debruijn_wide_order.c     \
   numeral.c                 \
+  plugin_in.c               \
   plugin_out.c              \
   util.c
 

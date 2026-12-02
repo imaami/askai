@@ -20133,8 +20133,8 @@ def check_debruijn(binary, up, debruijn):
             # action that takes a sequence is in a set for each form of the
             # sequence: seq, addr, or order and rank.
             def ways(*more):
-                return [["seq", "order", *more, "offset"], ["addr", *more, "offset"],
-                        ["order", "rank", *more, "offset"]]
+                return [["seq", "order", *more, "offset"], ["input", "order", *more, "offset"],
+                        ["addr", *more, "offset"], ["order", "rank", *more, "offset"]]
 
             takes = tools[1]["_meta"]["askai"]["takes"]
             assert takes == {
@@ -20601,7 +20601,8 @@ def check_debruijn(binary, up, debruijn):
             LAST8 = "00ff7e7d7c7b7a79787767574737271706d6c6a6968665646261605514941211"
 
             def twice(action):
-                return f"{action} takes one sequence: seq, or addr, or order and rank."
+                return f"{action} takes one form of the sequence: seq, input, addr, or order " \
+                    "and rank."
 
             no_number = ("The seq argument must be a string of a number without a + sign: "
                          "hexadecimal after 0x, binary after 0b, octal after 0, else decimal.")
@@ -20859,8 +20860,63 @@ def check_debruijn(binary, up, debruijn):
                 got = refused(ai, **arguments)
                 assert got == text if text else got.startswith("The addr argument"), \
                     (arguments, got)
+
+            # input: a sequence at the start of each line, such as the output
+            # of children or ordered, in place of seq. The output is the
+            # outputs for the sequences in line order.
+            rows = ok(ai, action="ordered", order=5, limit=40)
+            seqs = [row.split()[0] for row in rows.splitlines()]
+            assert ok(ai, action="rank", input=rows) == "".join(f"{i}\n" for i in range(40))
+            for arguments in ({"action": "collapse"}, {"action": "expand", "mask": 32767},
+                              {"action": "children", "first": 3, "limit": 2},
+                              {"action": "cycles", "rot": 5}, {"action": "path"},
+                              {"action": "windows", "order": 5}):
+                assert ok(ai, input="\n \t\n".join(seqs) + "\r\n", **arguments) == \
+                    "".join(ok(ai, seq=seq, **arguments) for seq in seqs), arguments
+            # Sequences of several orders, each with its own order, and a
+            # rotation, as for seq.
+            mixed = "0x9\n0x9af0 rotated\n0x" + LAST8 + "\n"
+            assert ok(ai, action="rank", input=mixed) == "0\n0\n" + \
+                str((1 << 120) - 1) + "\n"
+            # An input that takes many steps of the loop: 2048 children of a
+            # sequence of order 5, whose ranks of order 6 take 0.1 ms each.
+            children = ok(ai, action="children", seq="0x04653adf", limit=2048)
+            ranks = ok(ai, action="rank", input=children).split()
+            assert len(set(ranks)) == 2048, len(ranks)
+            lines = children.split()
+            for i in (0, 1, 1023, 2047):
+                assert ok(ai, action="rank", seq=lines[i]) == f"{ranks[i]}\n", i
+            output = "".join(f"{r}\n" for r in ranks)
+            assert ok(ai, action="rank", input=children, offset=len(output) - 20) == \
+                output[-20:]
+            # A refusal of a sequence of input starts with its line.
+            for arguments, text in (
+                    ({"action": "rank", "input": "0x17\n0x1e\n"},
+                     "Line 2 of input: 0x1e is no sequence of order 3."),
+                    ({"action": "rank", "input": "0x17\n\n0x1g 1\n"},
+                     "Line 3 of input: The sequence must be a number without a + sign: "
+                     "hexadecimal after 0x, binary after 0b, octal after 0, else decimal."),
+                    ({"action": "rank", "input": "-1\n"},
+                     "Line 1 of input: A negative sequence needs the argument order: a "
+                     "sequence of order n is 2^n bits long."),
+                    ({"action": "rank", "input": "0x1" + "0" * 64 + "\n"},
+                     "Line 1 of input: The sequence must be a number of at most 256 bits."),
+                    ({"action": "expand", "mask": 7, "input": "0x17\n0x09af\n0x" + LAST8},
+                     f"Line 3 of input: 0x{LAST8} is a sequence of order 8, and expand takes "
+                     "the orders 2 to 7."),
+                    ({"action": "expand", "mask": 8, "input": "0x09af\n0x17\n"},
+                     "Line 2 of input: The mask argument must be a whole number from 0 to 7 "
+                     "for order 3."),
+                    ({"action": "children", "limit": 5000, "input": "0x17\n0x" + first7},
+                     "Line 2 of input: first must be a whole number from 0, and limit a "
+                     "whole number from 1 to 4096."),
+                    ({"action": "rank", "seq": "0x17", "input": "0x17"}, twice("rank")),
+                    ({"action": "unrank", "order": 3, "input": "0x17"},
+                     "unrank takes no argument input.")):
+                assert refused(ai, **arguments) == text, (arguments, refused(ai, **arguments))
     print("debruijn: mask tree, windows, numeric rank, unrank and ordered pages; a "
-          "sequence as seq, as addr and as order and rank; the cycles of each sequence of "
+          "sequence as seq, as addr, as order and rank and in lines of input, also over "
+          "many steps; the cycles of each sequence of "
           "order 4 in each rotation, and of the other orders; the orders 7 and 8, with "
           "sequences of 256 bits and ranks of 120 bits as strings in each base; the "
           "order from the width, rotated sequences; numbers in each base, negative "
