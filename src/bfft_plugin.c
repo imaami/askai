@@ -8,18 +8,14 @@
  *
  * The number of a call is the argument n, a JSON integer or a string that
  * numeral_read() reads (src/numeral.h), or the numbers are in the argument
- * input, at the start of its lines. The number of a line is the text from
- * the first character that is no space or tab up to the next space, tab or
- * carriage return, so that the output of debruijn and of collatz, a number
- * at the start of each line, is an input. A line without such text is
- * skipped. A negative number stands for its two's complement in bits
- * bits, and a number that does not fit in bits bits is refused.
+ * input, the items of its lines (src/plugin_in.h), so that the output of
+ * debruijn and of collatz, a number at the start of each line, is an
+ * input. A line without an item is skipped. A negative number stands for
+ * its two's complement in bits bits, and a number that does not fit in
+ * bits bits is refused.
  *
- * A call with input reads lines until a step of the loop has parsed
- * LOOP_STEP_PARSE bytes (src/loop_export.h), and the next step goes on with
- * the next line. The call keeps a reference to the string of input, which
- * stays after the park: jb_reaper_add() frees a value that is no container
- * by dropping a reference, and the arguments object is the container.
+ * A call with input reads its lines in slices (src/plugin_in.h), and the
+ * next step of the loop goes on with the next line.
  *
  * The plugin defines no options and creates no instances. check_bfft
  * (tests/askai.py) runs it.
@@ -35,6 +31,7 @@
 #include "jb.h"
 #include "numeral.h"
 #include "plugin.h"
+#include "plugin_in.h"
 #include "plugin_out.h"
 #include "xlist.h"
 
@@ -95,13 +92,11 @@ static uint64_t const bfft_plugin_forms[] = {
 
 /* A call with input, which can go on in later steps. */
 struct bfft_plugin_call {
-	struct plugin_out   out;     /* the output and the slot of the call */
-	struct json_object *input;   /* a reference to the string of input */
-	size_t              at;      /* the bytes of input that are read */
-	uint64_t            line;    /* the lines of input that are read */
-	uint32_t            bits;    /* the width of a number */
-	uint8_t             shift;   /* the bits of an output digit: 1 or 4 */
-	uint8_t             action;  /* enum bfft_plugin_action */
+	struct plugin_out out;     /* the output and the slot of the call */
+	struct plugin_in  in;      /* the lines of input */
+	uint32_t          bits;    /* the width of a number */
+	uint16_t          shift;   /* the bits of an output digit: 1 or 4 */
+	uint16_t          action;  /* enum bfft_plugin_action */
 };
 
 /* The digits of a result, and of a number that it refuses, and the text
@@ -140,63 +135,18 @@ bfft_plugin_result (struct plugin_out *out,
 	return 0;
 }
 
-/* Ends the call of @p out with its output, or as failed after an error of
- * the output.
+/* The plugin_in_fn of a call with input (src/plugin_in.h): the result for
+ * the number @p item of the line @p line.
  */
-static void
-bfft_plugin_end (struct plugin_out *out)
+static int
+bfft_plugin_item (void             *call,
+                  struct cstr_view  item,
+                  uint64_t          line)
 {
-	static_assert(TOOL_OUTPUT_MAX == 16U << 20, "the size in the text");
-	plugin_out_flush(out);
-	if (out->e == EFBIG)
-		mcp_slot_tell(out->slot, CSTR_VIEW("The output would be over 16 MiB. Pass fewer "
-		                                   "lines in input."), TOOL_FAILED);
-	else if (out->e)
-		mcp_slot_fail(out->slot, out->e);
-	else
-		mcp_slot_finish(out->slot, 0);
-}
-
-/* Reads lines of the input of the call @p c and writes the result for the
- * number of each, until the input ends, or until the step has parsed its
- * bytes and a line is left. Ends the call at the end of the input or after
- * a refusal, and returns true if the call goes on.
- */
-static bool
-bfft_plugin_run (struct bfft_plugin_call *c)
-{
-	struct loop *const loop = mcp_slot_loop(c->out.slot);
-	struct cstr_view const text = jb_view(c->input);
-	size_t const start = c->at;
-	size_t const room = loop_room(loop, LOOP_PARSE);
-	while (c->at < text.len && (c->at == start || c->at - start < room) && !c->out.e) {
-		struct cstr_view line = cstr_view_slice(text, c->at, SIZE_MAX);
-		if (cstr_view_cut(&line, '\n', &line))
-			c->at += line.len + 1;
-		else
-			c->at = text.len;
-		++c->line;
-		size_t skip = 0;
-		while (skip < line.len && (line.data[skip] == ' ' || line.data[skip] == '\t'))
-			++skip;
-		size_t end = skip;
-		while (end < line.len && line.data[end] != ' ' && line.data[end] != '\t' &&
-		       line.data[end] != '\r')
-			++end;
-		if (end == skip)
-			continue;
-		char what[64];
-		(void)util_format(what, sizeof what, "The number of line %" PRIu64 " of input",
-		                  c->line);
-		if (bfft_plugin_result(&c->out, cstr_view_slice(line, skip, end - skip), c->bits,
-		                       c->shift, c->action, what))
-			return false;
-	}
-	(void)loop_work(loop, LOOP_PARSE, c->at - start);
-	if (c->at < text.len && !c->out.e)
-		return !mcp_slot_ready(c->out.slot);
-	bfft_plugin_end(&c->out);
-	return false;
+	struct bfft_plugin_call *const c = call;
+	char what[64];
+	(void)util_format(what, sizeof what, "The number of line %" PRIu64 " of input", line);
+	return bfft_plugin_result(&c->out, item, c->bits, c->shift, c->action, what);
 }
 
 /* The step() of the kind: the next lines of the call in @p slot. */
@@ -204,8 +154,9 @@ static void
 bfft_plugin_step (struct mcp_slot *slot)
 {
 	void **own = mcp_slot_own(slot);
-	if (own && *own)
-		(void)bfft_plugin_run(*own);
+	struct bfft_plugin_call *const c = own ? *own : nullptr;
+	if (c)
+		(void)plugin_in_slice(&c->in, &c->out, bfft_plugin_item, c);
 }
 
 /* The drop() of the kind: frees the call of @p slot. */
@@ -216,7 +167,7 @@ bfft_plugin_drop (struct mcp_slot *slot)
 	if (!own || !*own)
 		return;
 	struct bfft_plugin_call *c = *own;
-	json_object_put(c->input);
+	plugin_in_fini(&c->in);
 	free(c);
 	*own = nullptr;
 }
@@ -329,7 +280,7 @@ bfft_plugin_start (struct mcp_slot    *slot,
 		 * value, so numeral_read() reads both. */
 		if (!bfft_plugin_result(&out, cstr_view(json_object_get_string(n)), (unsigned)bits,
 		                        shift, (uint8_t)action, "The n argument"))
-			bfft_plugin_end(&out);
+			plugin_out_end(&out);
 		return;
 	}
 	struct bfft_plugin_call *c = malloc(sizeof *c);
@@ -339,13 +290,13 @@ bfft_plugin_start (struct mcp_slot    *slot,
 	}
 	*c = (struct bfft_plugin_call){
 		.out    = plugin_out(slot),
-		.input  = json_object_get(input),
+		.in     = plugin_in(input),
 		.bits   = (uint32_t)bits,
-		.shift  = (uint8_t)shift,
-		.action = (uint8_t)action,
+		.shift  = (uint16_t)shift,
+		.action = (uint16_t)action,
 	};
 	*mcp_slot_own(slot) = c;
-	if (bfft_plugin_run(c))
+	if (plugin_in_slice(&c->in, &c->out, bfft_plugin_item, c))
 		(void)mcp_slot_park(slot);
 }
 

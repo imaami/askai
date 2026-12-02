@@ -2,6 +2,7 @@ override SRC_bfft.so := \
   bfft_plugin.c         \
   bfft.c                \
   numeral.c             \
+  plugin_in.c           \
   plugin_out.c          \
   util.c
 

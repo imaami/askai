@@ -3,9 +3,10 @@
  * The output of a call of a plugin's tool that the call appends in many
  * small pieces. The pieces are appended to a text of less than a page,
  * and mcp_slot_write() copies the text to the call when the text is full.
- * The functions call only mcp_slot_write(), which askai exports, so a
- * plugin can use them. plugin_out_printf() also calls util_text_printf_()
- * of src/util.c, which a plugin that uses the macro lists in its sources.
+ * The functions call only mcp_slot_write() and the functions of
+ * src/mcp.h that end a call, which askai exports, so a plugin can use
+ * them. plugin_out_printf() also calls util_text_printf_() of src/util.c,
+ * which a plugin that uses the macro lists in its sources.
  */
 #ifndef ASKAI_SRC_PLUGIN_OUT_H_
 #define ASKAI_SRC_PLUGIN_OUT_H_
@@ -47,6 +48,15 @@ extern void
 plugin_out_put (struct plugin_out *out,
                 char const        *text,
                 size_t             len);
+
+/** @brief Copies the text of @p out to the call, and ends the call with
+ *         its output. After an error of the output, the call fails: with a
+ *         text if the output would be over TOOL_OUTPUT_MAX bytes, else as
+ *         mcp_slot_fail() ends it.
+ * @param out The output of a call.
+ */
+extern void
+plugin_out_end (struct plugin_out *out);
 
 /** Appends a text of at most @p max bytes to the output @p out, as
  *  printf() formats it. @p max is less than the storage of @p out.
