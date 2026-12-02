@@ -40,7 +40,8 @@ TESTS = """
     check-completion check-cstr-view
     check-datauri check-debruijn
     check-dstr check-git-run check-jb
-    check-handle check-instance check-journal check-ledger check-load check-member check-ref
+    check-handle check-instance check-journal check-ledger check-load check-member check-pipe
+    check-ref
     check-evidence check-finding check-graph check-seen
     check-store check-turn
     load load-build

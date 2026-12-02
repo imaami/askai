@@ -1,0 +1,141 @@
+/** @file Unit tests of the pipes of records, src/pipe.c: records in and
+ *  out of a pipe with compaction and growth, the end of a pipe, records
+ *  as lines of text, lines as records, and fields as numbers.
+ */
+#include <errno.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "../src/dstr.h"
+#include "../src/pipe.h"
+#include "check.h"
+
+/* The text of the record of the @p n fields at @p fields. */
+static bool
+printed (struct pipe_field const *fields,
+         size_t                   n,
+         char const              *want)
+{
+	struct dstr out = DSTR_INIT;
+	bool const ok = !pipe_print(fields, n, &out) && !strcmp(dstr_get(&out), want);
+	dstr_cleanup(&out);
+	return ok;
+}
+
+static void
+check_records (void)
+{
+	struct pipe p = {};
+	struct pipe_field got[4];
+	size_t n = 1;
+	CHECK(pipe_take(&p, got, 4, &n) == EAGAIN && n == 0);
+	/* A record of a number and a text, read where it lies. */
+	uint64_t const big[] = { 1, 2, 3, 4 };
+	struct pipe_field const row[] = {
+		pipe_number(big, 4, PIPE_0X, 64, ' '),
+		pipe_text(CSTR_VIEW("0.1.100"), 0),
+	};
+	CHECK(!pipe_append(&p, row, 2));
+	CHECK(!pipe_take(&p, got, 4, &n) && n == 2);
+	CHECK(got[0].form == PIPE_0X && got[0].len == 4 && got[0].digits == 64 &&
+	      got[0].sep == ' ' && !memcmp(got[0].limbs, big, sizeof big));
+	CHECK(got[1].form == PIPE_TEXT && got[1].len == 7 && !memcmp(got[1].text, "0.1.100", 7));
+	CHECK(pipe_take(&p, got, 4, &n) == EAGAIN);
+	/* A reader gets at most max fields, the last with no separator. */
+	CHECK(!pipe_append(&p, row, 2));
+	CHECK(!pipe_take(&p, got, 1, &n) && n == 1 && got[0].sep == 0);
+	/* Many records: the words that are read make room, and the buffer
+	 * grows, past PIPE_LIMIT. */
+	for (uint64_t k = 0; k < 20000; ++k) {
+		struct pipe_field const one = pipe_number(&k, 1, PIPE_DEC, 0, 0);
+		CHECK(!pipe_append(&p, &one, 1));
+		if (k % 3 == 2) {
+			CHECK(!pipe_take(&p, got, 4, &n) && n == 1 &&
+			      got[0].limbs[0] == (k - 2) / 3);
+		}
+	}
+	CHECK(pipe_full(&p));
+	uint64_t last = 0;
+	size_t count = 0;
+	while (!pipe_take(&p, got, 4, &n)) {
+		CHECK(n == 1 && (count == 0 || got[0].limbs[0] == last + 1));
+		last = got[0].limbs[0];
+		++count;
+	}
+	CHECK(last == 19999 && !pipe_full(&p));
+	p.ended = 1;
+	CHECK(pipe_take(&p, got, 4, &n) == ENODATA);
+	/* Refused fields leave the pipe as it was. */
+	p.ended = 0;
+	struct pipe_field bad = pipe_number(big, 5, PIPE_DEC, 0, 0);
+	CHECK(pipe_append(&p, &bad, 1) == EINVAL);
+	bad = pipe_number(big, 1, PIPE_DEC, 0, ',');
+	CHECK(pipe_append(&p, &bad, 1) == EINVAL);
+	bad.form = PIPE_FORMS;
+	CHECK(pipe_append(&p, &bad, 1) == EINVAL && pipe_append(&p, row, 0) == EINVAL);
+	CHECK(pipe_take(&p, got, 4, &n) == EAGAIN);
+	pipe_fini(&p);
+	/* A pipe holds PIPE_MAX words at most. */
+	static char text[1 << 20];
+	struct pipe_field const huge = pipe_text(cstr_view_n(text, sizeof text), 0);
+	int e = 0;
+	size_t written = 0;
+	while (!(e = pipe_append(&p, &huge, 1)))
+		++written;
+	CHECK(e == EFBIG && written == 15);
+	pipe_fini(&p);
+}
+
+static void
+check_text (void)
+{
+	/* 2^120 in decimal, numbers at a width, and separators. */
+	uint64_t const r120[] = { 0, UINT64_C(1) << 56 };
+	uint64_t const seq[] = { 0x09af };
+	uint64_t const zero[] = { 0 };
+	uint64_t const masks[] = { 0, 1, 100, 10548 };
+	struct pipe_field const row[] = {
+		pipe_number(seq, 1, PIPE_0X, 4, ' '),
+		pipe_number(&masks[0], 1, PIPE_DEC, 0, '.'),
+		pipe_number(&masks[1], 1, PIPE_DEC, 0, '.'),
+		pipe_number(&masks[2], 1, PIPE_DEC, 0, '.'),
+		pipe_number(&masks[3], 1, PIPE_DEC, 0, 0),
+	};
+	CHECK(printed(row, 5, "0x09af 0.1.100.10548\n"));
+	struct pipe_field const r[] = { pipe_number(r120, 2, PIPE_DEC, 0, 0) };
+	CHECK(printed(r, 1, "1329227995784915872903807060280344576\n"));
+	struct pipe_field const forms[] = {
+		pipe_number(seq, 1, PIPE_HEX, 8, '\t'),
+		pipe_number(seq, 1, PIPE_0B, 16, '\t'),
+		pipe_number(zero, 1, PIPE_DEC, 0, '\t'),
+		pipe_number(zero, 0, PIPE_0X, 0, '\t'),
+		pipe_text(CSTR_VIEW("steps"), 0),
+	};
+	CHECK(printed(forms, 5, "000009af\t0b0000100110101111\t0\t0x0\tsteps\n"));
+	/* A line splits at spaces and tabs, without a carriage return. */
+	struct pipe_field fields[8];
+	size_t const n = pipe_split(CSTR_VIEW("  0x021d  0.1.100\t7\r"), fields, 8);
+	CHECK(n == 3 && fields[0].len == 6 && !memcmp(fields[0].text, "0x021d", 6) &&
+	      fields[0].sep == ' ' && fields[1].sep == '\t' && fields[2].sep == 0 &&
+	      fields[2].len == 1 && fields[2].text[0] == '7');
+	/* A field as a number: a text field is read, a number field is as
+	 * it is. */
+	uint64_t number[NUMERAL_LIMBS];
+	CHECK(!pipe_field_number(&fields[0], number, 0) && number[0] == 0x21d);
+	CHECK(pipe_split(CSTR_VIEW(" \t\r"), fields, 8) == 0);
+	CHECK(pipe_split(CSTR_VIEW("a b c"), fields, 2) == 2 && fields[1].sep == 0);
+	CHECK(!pipe_field_number(&row[0], number, 0) && number[0] == 0x09af && !number[1]);
+	struct pipe_field const neg = pipe_text(CSTR_VIEW("-1"), 0);
+	CHECK(pipe_field_number(&neg, number, 0) == EDOM);
+	CHECK(!pipe_field_number(&neg, number, 8) && number[0] == 0xff);
+	struct pipe_field const wide = pipe_number(masks, 4, PIPE_DEC, 0, 0);
+	CHECK(!pipe_field_number(&wide, number, 0) && number[3] == 10548);
+}
+
+int
+main (void)
+{
+	check_records();
+	check_text();
+	return check_report("pipe");
+}
