@@ -26,17 +26,6 @@
 # pragma clang diagnostic ignored "-Wvla"
 #endif
 
-/* Pre-C23 `typeof` backwards compatibility macro for GCC & Clang */
-#ifdef __clang__
-# if __STDC_VERSION__ < 202000L || __clang_major__ < 16
-#  define typeof __typeof__
-# endif // __STDC_VERSION__ < 202000L || __clang_major__ < 16
-#elif defined __GNUC__ && defined __STRICT_ANSI__
-# if __STDC_VERSION__ < 202000L || __GNUC__ < 13
-#  define typeof __typeof__
-# endif // __STDC_VERSION__ < 202000L || __GNUC__ < 13
-#endif // __clang__ || (__GNUC__ && __STRICT_ANSI__)
-
 #ifndef NDEBUG
 # define dstr_errno(err, fmt, ...) \
   (void)fprintf(stderr, "%s: " fmt "%s%s\n", __func__, ##__VA_ARGS__, \
