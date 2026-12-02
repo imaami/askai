@@ -425,6 +425,57 @@ extern void
 mcp_slot_lend (struct mcp_slot  *slot,
                struct cstr_view  text);
 
+/**
+ * Looks up the tool named @p name for a child of the call in @p slot
+ * (mcp_slot_child_start()): a tool of a plugin that askai loaded from a
+ * file, which the caller of the call may call. A client may call the tools
+ * that its role grants, and the turns of an ask call the tools that askai
+ * lends them. Stores the id of the tool in @p *tool, and in @p *input
+ * whether the definition of the tool lists the argument input in its
+ * inputSchema. Returns 0, EFAULT for nullptr, or ENOENT if there is no
+ * such tool. This function is not exported.
+ */
+extern int
+mcp_slot_child_tool (struct mcp_slot const *slot,
+                     struct cstr_view       name,
+                     uint32_t              *tool,
+                     bool                  *input);
+
+/**
+ * Starts a call of the tool @p tool, an id of mcp_slot_child_tool(), with
+ * the arguments @p args as the child of the call in @p slot. The function
+ * takes the reference @p args, also when it fails. The child runs in a
+ * slot of its own, with the request and the user of @p slot, and starts in
+ * a later step of the loop. When the child has ended, askai queues the
+ * step() of the kind of @p slot, which reads the end with
+ * mcp_slot_child_output(). A call has at most one child. A new child
+ * replaces the child that ended, and the output of that child is then
+ * gone. askai drops the child with the call: when the call ends with its
+ * request, and when a cancel drops it. The kind can lend the output of
+ * the child to its call (mcp_slot_lend()), as the child stays until the
+ * kind's drop() has returned.
+ *
+ * Returns 0, EFAULT if @p slot is nullptr, EINVAL if the call has ended,
+ * if @p tool is no tool or if the kind of the call has no step(), EBUSY if
+ * the child of the call has not ended, or ENOMEM. Only the built-in
+ * plugins start children, so askai does not export this function.
+ */
+extern int
+mcp_slot_child_start (struct mcp_slot    *slot,
+                      uint32_t            tool,
+                      struct json_object *args);
+
+/**
+ * Stores in @p *output the output of the child of the call in @p slot,
+ * which stays valid until the next mcp_slot_child_start() or until askai
+ * drops the call. Returns 0 if the child completed, EIO if it failed, with
+ * its text as the output, EINPROGRESS while it runs, ENOENT if the call has
+ * no child, or EFAULT for nullptr. This function is not exported.
+ */
+extern int
+mcp_slot_child_output (struct mcp_slot const *slot,
+                       struct cstr_view      *output);
+
 /** Returns the maximum number of bytes of the call's output that its caller
  *  reads in one result. For a call made by a turn or a job, that is the
  *  turn's window. For a client's call, it is TOOL_OUTPUT_MAX. This function

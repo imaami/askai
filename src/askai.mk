@@ -43,6 +43,7 @@ override SRC_askai := \
   notes.c             \
   notes_tool.c        \
   notice.c            \
+  pipeline.c          \
   plugin.c            \
   policy.c            \
   registry.c          \

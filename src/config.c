@@ -513,6 +513,13 @@ enum config_arg : uint8_t {
           "hour; timer sets a timer; wait waits for" NL                                                 \
           "jobs and timers (tools.jobs.clients)",                                                       \
           CFG_CLIENT_JOBS)                                                                              \
+        X(flag,    PIPELINE,         "pipeline",         ,    TOOLS("pipeline.enabled"), NONE, "",      \
+          "also offer the tool pipeline, which runs" NL                                                 \
+          "calls of the tools of plugins in order," NL                                                  \
+          "each with the output of the call before" NL                                                  \
+          "as its argument input" NL                                                                    \
+          "(tools.pipeline.enabled)",                                                                   \
+          CFG_PIPELINE)                                                                                 \
         H("Test aids (\"testing\")")                                                                    \
         X(count,   TEST_MAN_RECHECK, "test-man-recheck", ,    TESTING, ONE, "SECONDS",                  \
           "once the lookup of the file of a page (man" NL                                               \

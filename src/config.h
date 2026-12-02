@@ -77,6 +77,9 @@ enum config_flag {
 
 	/** run --auth-command, then exit */
 	CFG_AUTH_LOGIN = FLAG_OWN(14),
+
+	/** offer the tool pipeline (src/pipeline.h) */
+	CFG_PIPELINE = FLAG_OWN(15),
 };
 
 /**

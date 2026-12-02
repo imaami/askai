@@ -811,7 +811,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "doc",
 TOOL_MEMBERS = {"man": ("man", "enabled"), "git": ("git", "repositories"),
                 "git-timeout": ("git", "timeout"), "code": ("code", "compile-commands"),
                 "code-unconfined": ("code", "unconfined"), "notes": ("notes", "directory"),
-                "client-jobs": ("jobs", "clients")}
+                "client-jobs": ("jobs", "clients"), "pipeline": ("pipeline", "enabled")}
 ROOT_MEMBERS = {"agent", "transcripts"}
 # One-shot actions have no configuration-file members.
 CLI_ACTIONS = {"chatgpt-login", "auth-login"}
@@ -6510,7 +6510,8 @@ def check_logs(binary, up):
                 "code        off (--code REPO=FILE)", "notes       off (--notes DIR)",
                 "findings    off (--notes DIR)"] + [
                 f"{name:<10}  off (--client-jobs)"
-                for name in ("background", "jobs", "wait", "timer")], told(ai)
+                for name in ("background", "jobs", "wait", "timer")] + [
+                "pipeline    off (--pipeline)"], told(ai)
             has(ai, "plugins: none", "upstream tools: off (--upstream-tools)")
             assert ai.listed("policy: built in, without ASKAI_TOKEN") == [
                 "loopback        all tools and metrics", "remote          all tools",
@@ -6557,7 +6558,8 @@ def check_logs(binary, up):
                 f"{name:<10}  on" for name in ("bro", "man", "test_task", "git")
             ] + ["code        off (--code REPO=FILE)", "notes       on", "findings    on"] + [
                 f"{name:<10}  off (--client-jobs)"
-                for name in ("background", "jobs", "wait", "timer")], told(ai)
+                for name in ("background", "jobs", "wait", "timer")] + [
+                "pipeline    off (--pipeline)"], told(ai)
             session = ai.listed("session:")
             assert session[0] == f"repository  {notes}" and \
                 re.fullmatch(r"id          [0-9a-f]{32}", session[1]) and session[2:] == [
@@ -6857,8 +6859,9 @@ def check_logs(binary, up):
         # background logs the job that it starts, and the line of the job's
         # end names the job and has the arguments of the job's call.
         with Askai(binary, "-u", up.url(), "--verbose", "--client-jobs") as ai:
-            assert ai.listed("built-in tools for clients:")[-4:] == [
-                f"{name:<10}  on" for name in ("background", "jobs", "wait", "timer")]
+            assert ai.listed("built-in tools for clients:")[-5:] == [
+                f"{name:<10}  on" for name in ("background", "jobs", "wait", "timer")] + [
+                "pipeline    off (--pipeline)"]
             status, _, body = ai.rpc("tools/call", {"name": "background", "arguments": {
                 "tool": "ask_ai", "arguments": {"prompt": "Q"}}})
             assert status == 200 and not body["result"].get("isError"), body
@@ -18717,7 +18720,8 @@ def check_plugin(binary, up, plugin):
                 "code        off (--code REPO=FILE)", "notes       off (--notes DIR)",
                 "findings    off (--notes DIR)"] + [
                 f"{name:<10}  off (--client-jobs)"
-                for name in ("background", "jobs", "wait", "timer")], ai.log
+                for name in ("background", "jobs", "wait", "timer")] + [
+                "pipeline    off (--pipeline)"], ai.log
             assert ai.listed("plugin test:") == [
                 f"file     {plugin}", "options  none", "tools    test_echo"] + [
                 f"         {t['name']}" for t in tools[3:]], ai.log
@@ -22240,6 +22244,177 @@ def check_bfft(binary, up, bfft):
           "its pages, refused actions, widths, numbers, lines and arguments: PASS")
 
 
+def check_pipeline(binary, up, debruijn, bfft, collatz):
+    """The tool pipeline (src/pipeline.c), which --pipeline offers: debruijn
+    into bfft against the calls of each tool, a round trip of four calls,
+    the input of the pipeline, a call that runs in many steps, the pages of
+    the output, failed calls and refused pipelines, a role that does not
+    grant a tool of a call, a pipeline as a client's job and as a turn's
+    call, and a client that closes its connection while a call runs."""
+    plugins = [{"path": os.path.realpath(p)} for p in (debruijn, bfft, collatz)]
+
+    def config(path, **more):
+        members = grouped({"url": up.url(), "plugins": plugins, "upstream-tools": True}) | more
+        members.setdefault("tools", {})
+        members["tools"] |= {"pipeline": {"enabled": True}, "jobs": {"clients": True}}
+        with open(path, "w") as f:
+            json.dump(members, f)
+        os.chmod(path, 0o600)
+
+    def call(ai, which, **arguments):
+        status, _, body = ai.rpc("tools/call", {"name": which, "arguments": arguments})
+        assert status == 200 and "result" in body, (status, body)
+        return body["result"]
+
+    def ok(ai, which="pipeline", **arguments):
+        result = call(ai, which, **arguments)
+        assert not result.get("isError"), (arguments, result)
+        return text_of(result)
+
+    def refused(ai, **arguments):
+        result = call(ai, "pipeline", **arguments)
+        assert result.get("isError"), (arguments, result)
+        return text_of(result)
+
+    def step(tool, **arguments):
+        return {"tool": tool, "arguments": arguments}
+
+    ordered = step("debruijn", action="ordered", order=5, limit=64)
+    reenc = step("bfft", action="reenc", bits=32)
+    with tempfile.TemporaryDirectory() as d:
+        path = f"{os.path.realpath(d)}/askai.json"
+        config(path)
+        with Askai(binary, "-c", path, "--verbose", loops=1) as ai:
+            assert ai.listed("built-in tools for clients:")[-1] == "pipeline    on", ai.log
+            tools = ai.rpc("tools/list")[2]["result"]["tools"]
+            names = [t["name"] for t in tools]
+            assert names[-4:] == ["pipeline", "debruijn", "bfft", "collatz"], names
+            schema = tools[names.index("pipeline")]["inputSchema"]
+            assert schema["required"] == ["calls"] and \
+                schema["properties"]["calls"]["maxItems"] == 8 and \
+                schema["properties"]["offset"]["description"] == OFFSET_ABOUT, schema
+
+            # The output of each call is the input of the next, and the
+            # output of the last call is the output of the pipeline.
+            rows = ok(ai, "debruijn", **ordered["arguments"])
+            want = ok(ai, "bfft", input=rows, **reenc["arguments"])
+            assert ok(ai, calls=[ordered, reenc]) == want
+            # reenc is its own inverse, so the round trip gives the ranks.
+            assert ok(ai, calls=[ordered, reenc, reenc, step("debruijn", action="rank")]) == \
+                "".join(f"{k}\n" for k in range(64))
+            # The input of the pipeline is the input of the first call.
+            assert ok(ai, input="1\n2\n255\n", calls=[step("bfft", action="enc", bits=8),
+                                                       step("bfft", action="dec", bits=8)]) == \
+                "0x01\n0x02\n0xff\n"
+            # A call of many steps, whose input is 2048 sequences of order 6,
+            # and the pages of the output.
+            children = step("debruijn", action="children", seq="0x04653adf", limit=2048)
+            rank = step("debruijn", action="rank")
+            ranks = ok(ai, "debruijn", action="rank",
+                       input=ok(ai, "debruijn", **children["arguments"]))
+            assert ok(ai, calls=[children, rank]) == ranks
+            assert ok(ai, calls=[children, rank], offset=len(ranks) - 30) == ranks[-30:]
+
+            # A call that fails ends the pipeline with its text.
+            assert refused(ai, calls=[step("bfft", action="enc", bits=8, n=300), reenc]) == \
+                "Call 1 (bfft) failed: The n argument does not fit in 8 bits."
+            assert refused(ai, calls=[ordered, step("bfft", action="enc", bits=8)]) == \
+                "Call 2 (bfft) failed: The number of line 1 of input does not fit in 8 bits."
+            # pipeline checks every call before the first starts.
+            no_tool = "is no tool of a plugin that you may call."
+            for arguments, text in (
+                    ({"calls": [ordered]}, "The calls argument must be an array of 2 to 8 calls."),
+                    ({"calls": [ordered] + [reenc] * 8},
+                     "The calls argument must be an array of 2 to 8 calls."),
+                    ({"calls": {"tool": "bfft"}},
+                     "The calls argument must be an array of 2 to 8 calls."),
+                    ({"calls": [ordered, reenc], "input": 5}, "The input argument must be a string."),
+                    ({"calls": [ordered, reenc], "other": 1}, "other is not an argument of the tool."),
+                    ({"calls": [ordered, "bfft"]},
+                     "Call 2 must be an object with the member tool, a string, and the member "
+                     "arguments, an object, if the call has arguments."),
+                    ({"calls": [ordered, {"tool": "bfft", "arguments": []}]},
+                     "Call 2 must be an object with the member tool, a string, and the member "
+                     "arguments, an object, if the call has arguments."),
+                    ({"calls": [ordered, {"tool": "bfft", "other": 1}]},
+                     "Call 2 must be an object with the member tool, a string, and the member "
+                     "arguments, an object, if the call has arguments."),
+                    ({"calls": [ordered, step("nope")]}, f"Call 2: nope {no_tool}"),
+                    ({"calls": [step("ask_ai", prompt="Q"), reenc]}, f"Call 1: ask_ai {no_tool}"),
+                    ({"calls": [ordered, step("pipeline")]}, f"Call 2: pipeline {no_tool}"),
+                    ({"calls": [step("jobs", action="list"), reenc]}, f"Call 1: jobs {no_tool}"),
+                    ({"calls": [ordered, step("collatz", action="number")]},
+                     "Call 2: collatz takes no argument input, so it cannot get the output of "
+                     "the call before."),
+                    ({"calls": [step("collatz", action="number", n=5), reenc], "input": "1"},
+                     "Call 1: collatz takes no argument input, so it cannot get the output of "
+                     "the call before."),
+                    ({"calls": [ordered, step("bfft", action="enc", bits=8, input="1")]},
+                     "The arguments of call 2 contain input, which the pipeline sets."),
+                    ({"calls": [step("debruijn", action="rank", seq="0x17", offset=1), reenc]},
+                     "The arguments of call 1 contain offset, which the pipeline sets.")):
+                assert refused(ai, **arguments) == text, (arguments, refused(ai, **arguments))
+
+            # A pipeline as a client's job.
+            started = text_of(call(ai, "background", tool="pipeline",
+                                   arguments={"calls": [ordered, reenc]}))
+            jid = re.fullmatch(r"Started job ([0-9a-f]{32})\. .*", started).group(1)
+            call(ai, "wait", seconds=5, jobs=[jid])
+            assert ok(ai, "jobs", action="result", job=jid) == want
+
+            # A pipeline as the call of a turn, and as a turn's job.
+            before = up.reply
+            args = json.dumps({"calls": [ordered, reenc]})
+            script = [lambda r: (200, turn_stream([("c0", "pipeline", args)]))]
+            up.reply = lambda r: script.pop(0)(r) if script else (200, turn_stream(text="A"))
+            assert ai.ask("Q")["content"][0]["text"] == "A"
+            messages = up.requests[-1]["body"]["messages"]
+            last = max(k for k, m in enumerate(messages) if m["role"] == "assistant")
+            assert [m["content"] for m in unstamped(messages[last + 1:])] == [want], messages
+            script = [lambda r: (200, turn_stream([("c0", "background", json.dumps(
+                          {"tool": "pipeline", "arguments": {"calls": [ordered, reenc]}}))])),
+                      lambda r: (200, turn_stream([("c1", "wait", '{"seconds":5}')])),
+                      lambda r: (200, turn_stream([("c2", "jobs",
+                                                    '{"action":"result","job":1}')]))]
+            assert ai.ask("Q")["content"][0]["text"] == "A"
+            up.reply = before
+            messages = up.requests[-1]["body"]["messages"]
+            assert unstamped(messages[-1:])[0]["content"].startswith(want), messages[-1]
+
+            # A client that closes its connection ends the pipeline and the
+            # call that runs: the loop is idle again. The sums of the first
+            # call take many seconds.
+            def cpu():
+                with open(f"/proc/{ai.proc.pid}/stat") as f:
+                    ticks = sum(map(int, f.read().rsplit(")", 1)[1].split()[11:13]))
+                return ticks / os.sysconf("SC_CLK_TCK")
+
+            sums = step("collatz", action="sums", n=hex((1 << 65536) - 1))
+            with socket.create_connection(("127.0.0.1", ai.port), 10) as sock:
+                sock.sendall(rpc_request(7, {"name": "pipeline", "arguments": {
+                    "calls": [sums, step("bfft", action="rev", bits=64)]}}, "tools/call"))
+                used = cpu()
+                time.sleep(0.5)
+                assert cpu() - used > 0.2, "the call does not run"
+            time.sleep(0.3)
+            used = cpu()
+            time.sleep(0.5)
+            assert cpu() - used < 0.1, "the call of a closed connection still runs"
+            assert ok(ai, calls=[ordered, reenc]) == want
+
+        # A role that grants pipeline and debruijn, but not bfft: a call of
+        # bfft is refused as a tool that the client may not call.
+        config(path, roles={"r": {"tools": ["pipeline", "debruijn"]}},
+               anonymous={"loopback": "r"})
+        with Askai(binary, "-c", path) as ai:
+            assert refused(ai, calls=[ordered, reenc]) == f"Call 2: bfft {no_tool}"
+            assert ok(ai, calls=[ordered, rank]) == "".join(f"{k}\n" for k in range(64))
+    print("pipeline: debruijn into bfft, a round trip of four calls, the input of the "
+          "pipeline, a call of many steps and the pages of the output, failed calls, "
+          "refused pipelines, a client's job, a turn's call and job, a closed "
+          "connection, a role without a tool of a call: PASS")
+
+
 def check_godbolt(binary, up, godbolt):
     """The godbolt plugin (src/godbolt.c) against a local mock of Compiler
     Explorer (MockCE).
@@ -23179,6 +23354,7 @@ def main():
                       lambda binary, up: check_debruijn(binary, up, debruijn),
                       lambda binary, up: check_collatz(binary, up, collatz),
                       lambda binary, up: check_bfft(binary, up, bfft),
+                      lambda binary, up: check_pipeline(binary, up, debruijn, bfft, collatz),
                       check_classes,
                       check_shutdown,
                       check_watchdog, check_stalled_stderr):

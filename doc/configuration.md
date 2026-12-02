@@ -203,8 +203,9 @@ The second set is the tools of the upstream model. `askai` offers them
 only with `"upstream-tools": true`, and only in the turns of an `ask_ai`
 call (section [Tools for the upstream model, in
 `upstream`](#tools-for-the-upstream-model-in-upstream)).
-They are `man`, `git`, `code`, `notes` and the plugin tools whose kind has the
-flag `TOOL_LENT` (`src/tool.h`), and `compact`, `findings` (with `notes`),
+They are `man`, `git`, `code`, `notes`, `pipeline` and the plugin tools whose
+kind has the flag `TOOL_LENT` (`src/tool.h`), and `compact`, `findings` (with
+`notes`),
 `background`, `jobs`, `wait` and `timer`. `compact` never appears in
 `tools/list`, and a role cannot name it. `findings` appears in `tools/list`
 with `notes`, as a tool of the clients that lists, shows and expands the
@@ -1474,11 +1475,11 @@ gets every tool but `godbolt_compile`:
 
 A name in a list must be a tool that `askai` offers in this run, other
 than the ask tool: `man`, `git`, `code`, `notes`, `test_task`, `background`,
-`jobs`, `wait`, `timer`, `compact`, `findings` or a tool of a plugin, each
-only when `askai` offers it. `compact` exists with `upstream-tools`,
-`findings` with `upstream-tools` and `notes`, and
+`jobs`, `wait`, `timer`, `compact`, `findings`, `pipeline` or a tool of a
+plugin, each only when `askai` offers it. `compact` exists with
+`upstream-tools`, `findings` with `upstream-tools` and `notes`,
 `background`, `jobs`, `wait` and `timer` exist with `client-jobs` or
-`upstream-tools`. Otherwise `askai` stops with exit status 2. The message
+`upstream-tools`, and `pipeline` with `pipeline`. Otherwise `askai` stops with exit status 2. The message
 begins with the path of the file and `tools:`, or `tools: client:` or
 `tools: upstream:` for those members:
 
@@ -1546,6 +1547,7 @@ table:
 | `--code-unconfined` | `tools.code.unconfined` |
 | `--notes DIR` | `tools.notes.directory` |
 | `--client-jobs` | `tools.jobs.clients` |
+| `--pipeline` | `tools.pipeline.enabled` |
 
 `askai --help` shows these names in parentheses. The objects are members
 of `tools` itself, beside its members `client` and `upstream`, or `allow`
@@ -1826,6 +1828,20 @@ and 4 waits. A change of `client-jobs` needs a restart. The
 section [Background jobs and timers for
 clients](../README.md#background-jobs-and-timers-for-clients) of `README.md`
 describes the tools in detail.
+
+#### `pipeline`
+
+The member of the file is `tools.pipeline.enabled`. The value is `true`.
+The default is off.
+
+With `pipeline`, `askai` offers the tool `pipeline`, as a role allows, and
+lends it to the turns as a tool of a plugin. A call of `pipeline` runs 2 to
+8 calls of the tools of plugins in order, each with the output of the call
+before as its argument `input`, and its output is the output of the last
+call. Each call is checked against the role of the caller, as a direct call
+of its tool is. A change of `pipeline` needs a restart. The section
+[Pipelines](../README.md#pipelines) of `README.md` describes the tool in
+detail.
 
 ### Who may connect
 

@@ -11,7 +11,9 @@ With `--man`, a second tool, `man`, reads the manual, and with `--git`, a tool
 of its work, in a loop of turns that ends with its answer. With `--notes`, a
 tool `notes` provides notebooks to clients too. With `--client-jobs`, clients
 get the tools `background`, `jobs`, `wait` and `timer`, with which a client
-runs its calls as jobs while it does other work (below). A plugin that the
+runs its calls as jobs while it does other work (below). With `--pipeline`,
+the tool `pipeline` runs calls of the tools of plugins in a row, each with
+the output of the call before as its input (below). A plugin that the
 configuration file lists adds tools of its own. The member `tools` of the file
 can contain the objects of the built-in tools with their options, and can deny
 tools to clients or to the other model (below).
@@ -1625,6 +1627,48 @@ for the jobs, timers and waits of 1024 owners, and at most 512 of them can
 be addresses, so that anonymous clients cannot fill the room of identities
 and Unix users.
 
+## Pipelines
+
+With `--pipeline`, `askai` offers the tool `pipeline`, which runs calls of
+the tools of plugins in order. Each call after the first gets the output of
+the call before as its argument `input`, and the output of the pipeline is
+the output of the last call, so the data between the calls never passes
+through the model:
+
+```json
+{ "calls": [
+    { "tool": "debruijn",
+      "arguments": { "action": "ordered", "order": 6, "limit": 256 } },
+    { "tool": "bfft", "arguments": { "action": "reenc", "bits": 64 } } ] }
+```
+
+`input` is the argument that the tools share for this: lines that each
+start with an item, the text of a line up to its first space, tab or
+carriage return, after spaces and tabs (`src/plugin_in.h`). The item takes
+the place of the tool's one argument of an item: `n` for `bfft` and `seq`
+for `debruijn`. The output of `debruijn` and `collatz` starts each line
+with a number, so it is such an input. The `input` of the pipeline itself,
+if given, is the input of the first call.
+
+A pipeline has 2 to 8 calls, and `pipeline` checks them all before the first
+starts. Each tool must be a tool of a plugin that the caller may call: a
+tool that the role of a client grants, or for the turns of an `ask_ai` call,
+a tool that the turns are lent. A call that gets input must be of a tool
+whose definition lists `input`. The arguments of a call cannot contain
+`input` or `offset`. A call that fails ends the pipeline with its text,
+such as `Call 2 (bfft) failed: The number of line 1 of input does not fit
+in 8 bits.` `offset` pages the output of the pipeline, as for other tools.
+
+The calls run one after the other, each as a child of the call of
+`pipeline`, with the user of the caller (`mcp_slot_child_start()` of
+`src/mcp.h`). A child starts in a step of the loop of its own, so the calls
+of other clients run between the calls and between the steps of a call. A
+client that closes its connection, or cancels the call, also ends the call
+that runs. `pipeline` can be a call of `background`, of a client or of the
+turns. The output of a call is at most 16 MiB, and its copy into the
+`input` of the next call is the only copy: the pipeline lends the output of
+its last call.
+
 ## Security
 
 `askai` spends your API credits, so by default it listens on 127.0.0.1 only and
@@ -1731,6 +1775,7 @@ in parentheses:
 - `--code-unconfined` is `tools.code.unconfined`.
 - `--notes` is `tools.notes.directory`.
 - `--client-jobs` is `tools.jobs.clients`.
+- `--pipeline` is `tools.pipeline.enabled`.
 
 An option other than `agent` or `transcripts` at the top level of the
 file, or an option in another object than its own,
@@ -1799,8 +1844,9 @@ Four more members define who may connect, and what each client may do:
 
 - A **role** lists in `tools` the tools that its clients may list and call,
   as clients see them: the tool that `--tool-name` names, `man`, `git`,
-  `code`, `notes`, `test_task`, the tools of the plugins, and with
-  `--client-jobs` `background`, `jobs`, `wait` and `timer`. `metrics` sets
+  `code`, `notes`, `test_task`, the tools of the plugins, with
+  `--client-jobs` `background`, `jobs`, `wait` and `timer`, and with
+  `--pipeline` `pipeline`. `metrics` sets
   whether the clients may read `GET /metrics`. A role name has 1 to 64
   characters from `A-Z`, `a-z`, `0-9`, `_`, `.`, `@` and `-`. A role without
   `tools` grants no tool, and `metrics` is `false` unless the role sets it. A
@@ -2937,6 +2983,7 @@ built-in tools for clients:
   jobs        off (--client-jobs)
   wait        off (--client-jobs)
   timer       off (--client-jobs)
+  pipeline    off (--pipeline)
 git repositories:
   proj  /srv/git/proj
 plugin godbolt:
@@ -3315,6 +3362,11 @@ Built-in tools ("tools", each in the member in parentheses):
                             job, whose result askai stores for up to an
                             hour; timer sets a timer; wait waits for
                             jobs and timers (tools.jobs.clients)
+      --pipeline            also offer the tool pipeline, which runs
+                            calls of the tools of plugins in order,
+                            each with the output of the call before
+                            as its argument input
+                            (tools.pipeline.enabled)
 
 Test aids ("testing"):
       --test-man-recheck SECONDS

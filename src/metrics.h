@@ -94,6 +94,7 @@ struct metrics_kept {
         X(JOBS,       "jobs")       \
         X(WAIT,       "wait")       \
         X(TIMER,      "timer")      \
+        X(PIPELINE,   "pipeline")   \
         X(PLUGIN,     "plugin")
 
 #define METRICS_LENT_ID(id, label) LENT_##id,

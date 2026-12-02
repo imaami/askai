@@ -106,6 +106,7 @@
 #include "metrics.h"
 #include "notes_tool.h"
 #include "notice.h"
+#include "pipeline.h"
 #include "plugin.h"
 #include "policy.h"
 #include "ref.h"
@@ -243,6 +244,7 @@ enum mcp_kind : uint32_t {
 	KIND_JOBS,
 	KIND_WAIT,
 	KIND_TIMER,
+	KIND_PIPELINE,
 	KIND_NONE,
 	KINDS
 };
@@ -377,6 +379,10 @@ struct mcp_static {
 	 *  askai's own kinds, and its service is this mcp_static. */
 	struct mcp_plugin         plugins[TOOL_MAX];
 	struct mcp_lending        lending;
+	tool_mask                 inputs;       /**< the tools whose definition
+	                                             lists the argument input,
+	                                             which mcp_slot_child_tool()
+	                                             tells */
 	struct dstr               list_tail;    /**< closes a modern tools/list
 	                                             result after its tools */
 	struct dstr               discover;     /**< the server/discover result */
@@ -472,9 +478,11 @@ struct mcp_req;
 
 /* Whose a slot's call is, which says where its output goes. */
 enum mcp_role : uint8_t {
-	ROLE_OWN,   /* the request's own: the client's call, or the request's */
-	ROLE_TURN,  /* one of a turn's calls, whose result a turn takes */
-	ROLE_JOB,   /* a job a turn started in the background */
+	ROLE_OWN,    /* the request's own: the client's call, or the request's */
+	ROLE_TURN,   /* one of a turn's calls, whose result a turn takes */
+	ROLE_JOB,    /* a job a turn started in the background */
+	ROLE_CHILD,  /* a call that another call started
+	                (mcp_slot_child_start()), which takes its output */
 };
 
 /* A tool call that a request runs. It is the client's call or a call of a
@@ -524,6 +532,9 @@ struct mcp_slot {
 	                                  nullptr if they are no object; of a
 	                                  job, a copy, for the jobs tool */
 	struct mcp_slot     *of;       /* the job whose output it gives, if any */
+	struct mcp_slot     *child;    /* the call that it started with
+	                                  mcp_slot_child_start(), if any,
+	                                  which mcp_slot_drop() frees */
 	struct seen_read    *read;     /* the lines of a file that its output
 	                                  shows, for the ring of the calls
 	                                  (mcp_slot_source()), if any */
@@ -538,6 +549,13 @@ struct mcp_slot {
 };
 
 static_assert(TOOL_MAX <= UINT8_MAX, "TOOL_MAX must fit in slot->tool");
+
+/* The slot of a call that another call started (mcp_slot_child_start()). */
+struct mcp_child {
+	struct mcp_slot  slot;    /* the call, in the role ROLE_CHILD */
+	struct loop_step start;   /* the step that starts the call */
+	struct mcp_slot *parent;  /* the call that started it */
+};
 
 /* A tool-result record (mcp_slot_done()) is a window of an output of
  * WINDOW_MAX bytes at most, its note, the files that the turn attached, of
@@ -1243,8 +1261,8 @@ mcp_req_slots_make (struct mcp_req *req)
 
 static void mcp_slot_drop (struct mcp_slot *slot);
 
-/* Drop the call in @p slot, a slot of a turn's calls, and empty the slot
- * for the next call. The storage of its output stays for reuse.
+/* Drop the call in @p slot, a slot of a turn's calls or a child, and empty
+ * the slot for the next call. The storage of its output stays for reuse.
  */
 static void
 mcp_slot_reset (struct mcp_slot *slot)
@@ -1511,19 +1529,9 @@ mcp_slot_end (struct mcp_slot *slot,
 		flag_put(&slot->flags, FLAG_HOW, how);
 }
 
-/* Drops the call in @p slot. If the call's own word is set, the call
- * counts as ended first, so the call API ignores an attempt of the kind's
- * drop() to end the call. Then the function calls the kind's drop(), or it
- * logs a warning if the kind has no drop(). A request drops its own slot
- * between two turns too, and its own slot has no own word, so that slot
- * does not count as ended then. Last, the function releases the call's
- * HTTP request and its reply, puts the call's instance back
- * (instance_table_put()), clears the lent output and slot->shows, frees the
- * lines that the output shows, removes the call's step from the loop's
- * queue and frees the call's handle.
- */
+/* Releases what the call in @p slot holds, for mcp_slot_drop(). */
 static void
-mcp_slot_drop (struct mcp_slot *slot)
+mcp_slot_release (struct mcp_slot *slot)
 {
 	if (slot->own) {
 		mcp_slot_end(slot, FLAG_COMPLETED);
@@ -1542,6 +1550,35 @@ mcp_slot_drop (struct mcp_slot *slot)
 	slot->shows = nullptr;
 	loop_unready(&slot->step);
 	mcp_forget(slot->req->mcp, &slot->call);
+}
+
+/* Drops the call in @p slot. If the call's own word is set, the call
+ * counts as ended first, so the call API ignores an attempt of the kind's
+ * drop() to end the call. Then the function calls the kind's drop(), or it
+ * logs a warning if the kind has no drop(). A request drops its own slot
+ * between two turns too, and its own slot has no own word, so that slot
+ * does not count as ended then. Then the function releases the call's
+ * HTTP request and its reply, puts the call's instance back
+ * (instance_table_put()), clears the lent output and slot->shows, frees the
+ * lines that the output shows, removes the call's step from the loop's
+ * queue and frees the call's handle. Last, it drops the call's child, if
+ * any, in the same way, and frees the child's slot, its arguments and its
+ * output, which the call's output can have been lent.
+ */
+static void
+mcp_slot_drop (struct mcp_slot *slot)
+{
+	mcp_slot_release(slot);
+	struct mcp_slot *const child = slot->child;
+	if (!child)
+		return;
+	slot->child = nullptr;
+	struct mcp_child *const c = container_of(child, struct mcp_child, slot);
+	mcp_slot_release(child);
+	loop_unready(&c->start);
+	json_object_put(child->args);
+	dstr_cleanup(&child->answer);
+	free(c);
 }
 
 /* Let go of the request's job, if it has one: cancel it while the request
@@ -3737,7 +3774,8 @@ mcp_req_lend_max (struct mcp_req const *req)
 size_t
 mcp_slot_window_max (struct mcp_slot const *slot)
 {
-	return slot->role == ROLE_OWN ? TOOL_OUTPUT_MAX : mcp_req_lend_max(slot->req);
+	return slot->role == ROLE_OWN || slot->role == ROLE_CHILD ? TOOL_OUTPUT_MAX
+	                                                          : mcp_req_lend_max(slot->req);
 }
 
 struct seen const *
@@ -5129,6 +5167,95 @@ mcp_slot_start (struct mcp_slot    *slot,
 		tool->kind->start(slot, args);
 }
 
+int
+mcp_slot_child_tool (struct mcp_slot const *slot,
+                     struct cstr_view       name,
+                     uint32_t              *tool,
+                     bool                  *input)
+{
+	if (!slot || !tool || !input || (!name.data && name.len))
+		return EFAULT;
+	struct mcp_req const *const req = slot->req;
+	struct mcp_static const *const st = req->mcp->st;
+	uint32_t const id = registry_find(st->reg, name, st->reg->n_granted);
+	bool const allowed = id < st->reg->n_granted &&
+	                     (slot->role == ROLE_OWN ? mcp_req_granted(req, id)
+	                      : slot->role != ROLE_CHILD && mcp_req_lent_tool(req, id) == id);
+	if (!allowed || !st->reg->plugins[st->reg->tools[id].part].loaded)
+		return ENOENT;
+	*tool = id;
+	*input = st->inputs >> id & 1;
+	return 0;
+}
+
+/* The step of a child (struct mcp_child) that starts its call. */
+static void
+mcp_child_start (struct loop      *loop,
+                 struct loop_step *step)
+{
+	(void)loop;
+	struct mcp_child *const c = container_of(step, struct mcp_child, start);
+	/* Last, as the start may end the request, which frees c. */
+	mcp_slot_start(&c->slot, c->slot.args);
+}
+
+int
+mcp_slot_child_start (struct mcp_slot    *slot,
+                      uint32_t            tool,
+                      struct json_object *args)
+{
+	int e = mcp_slot_live(slot, 0, 0);
+	if (!e && (tool >= slot->req->mcp->st->reg->n_tools || !mcp_slot_tool(slot)->kind->step))
+		e = EINVAL;
+	if (!e && slot->child && !flag_how(slot->child->flags))
+		e = EBUSY;
+	struct mcp_child *c = slot && slot->child
+	                    ? container_of(slot->child, struct mcp_child, slot) : nullptr;
+	if (!e && !c) {
+		c = malloc(sizeof *c);
+		if (!c) {
+			e = ENOMEM;
+		} else {
+			*c = (struct mcp_child){
+				.slot = mcp_slot(slot->req, ROLE_CHILD),
+				.start.fn = mcp_child_start,
+				.parent = slot,
+			};
+			slot->child = &c->slot;
+		}
+	}
+	if (e) {
+		json_object_put(args);
+		return e;
+	}
+	/* The child that ended before lets go of its call, its arguments and
+	 * its output. The storage of its output stays for reuse. */
+	struct mcp_slot *const child = &c->slot;
+	json_object_put(child->args);
+	mcp_slot_reset(child);
+	child->tool = (uint8_t)tool;
+	child->args = args;
+	loop_ready_bulk(slot->req->mcp->loop, &c->start);
+	return 0;
+}
+
+int
+mcp_slot_child_output (struct mcp_slot const *slot,
+                       struct cstr_view      *output)
+{
+	if (!slot || !output)
+		return EFAULT;
+	*output = cstr_view(nullptr);
+	struct mcp_slot const *const child = slot->child;
+	if (!child)
+		return ENOENT;
+	uint16_t const how = flag_how(child->flags);
+	if (!how)
+		return EINPROGRESS;
+	*output = cstr_view_span(mcp_slot_output(child));
+	return how == FLAG_COMPLETED ? 0 : EIO;
+}
+
 /* Detach a client call of @p tool into the ledger, with its result read
  * through the same tool when it is the request's own, else through jobs.
  */
@@ -5892,6 +6019,11 @@ mcp_slot_done (struct mcp_slot *slot)
 		[ROLE_TURN] = "tool call",
 		[ROLE_JOB]  = "background tool call",
 	};
+	/* The parent of a child reads the child's output in its step. */
+	if (slot->role == ROLE_CHILD) {
+		(void)mcp_slot_ready(container_of(slot, struct mcp_child, slot)->parent);
+		return;
+	}
 	struct mcp_req *req = slot->req;
 	struct registry_tool const *tool = mcp_slot_tool(slot);
 	struct span out = mcp_slot_output(slot);
@@ -8504,6 +8636,8 @@ static struct mcp_row const mcp_rows[KINDS] = {
 	                        .start = mcp_slot_timer, .flags = TOOL_AGENDA },
 	                      .upstream = mcp_timer_definition,
 	                      N("timer"), LEND_WITH, LENT_TIMER, .option = "--client-jobs" },
+	[KIND_PIPELINE]   = { .plugin = &pipeline_plugin, N("pipeline"), .metric = LENT_PIPELINE,
+	                      .option = "--pipeline" },
 	[KIND_NONE]       = { { .start = mcp_slot_none },
 	                      N("an unknown tool"), LEND_NEVER, LENT_NONE },
 #undef N
@@ -8557,6 +8691,8 @@ mcp_static_build (struct mcp_static  *st,
 		struct plugin_loaded const *loaded = reg->plugins[t->part].loaded;
 		void const *service = loaded ? loaded->config : st->plugins[t->part].service;
 		struct json_object *def = t->kind->definition(service);
+		if (jb_get(jb_get(jb_get(def, "inputSchema"), "properties"), "input"))
+			st->inputs |= (tool_mask)1 << id;
 		int e = !def ? ENOMEM : id < reg->n_granted
 		      ? mcp_static_item(&o->listed, json_object_get(def)) : 0;
 		if (!e && lendable >> id & 1) {
@@ -8625,7 +8761,8 @@ mcp_offered_clients (struct config const *cfg)
 	       (flag_any(cfg->flags, CFG_TEST_TASK) ? 1u << KIND_TASK : 0) |
 	       (cfg->n_gits ? 1u << KIND_GIT : 0) | (cfg->notes ? KINDS_NOTES : 0) |
 	       (flag_any(cfg->flags, CFG_CODE) ? 1u << KIND_CODE : 0) |
-	       (flag_any(cfg->flags, CFG_CLIENT_JOBS) ? KINDS_AGENDA : 0);
+	       (flag_any(cfg->flags, CFG_CLIENT_JOBS) ? KINDS_AGENDA : 0) |
+	       (flag_any(cfg->flags, CFG_PIPELINE) ? 1u << KIND_PIPELINE : 0);
 }
 
 int

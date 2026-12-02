@@ -111,6 +111,9 @@
     },
     "jobs": {
       "clients": true
+    },
+    "pipeline": {
+      "enabled": true
     }
   },
   "roles": {
@@ -124,6 +127,7 @@
         "jobs",
         "wait",
         "timer",
+        "pipeline",
         "godbolt_catalog",
         "godbolt_compile",
         "godbolt_preprocess",
