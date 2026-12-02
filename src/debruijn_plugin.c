@@ -40,12 +40,12 @@
  * - ordered: rows as for unrank, from rank first on, at most limit rows.
  *
  * The sequence of an action is in the arguments of a call in one of three
- * forms, or the sequences in input (debruijn_plugin_rule_needs()): the argument seq is the sequence as
- * a number, the argument addr is the address of the sequence, and the
- * arguments order and rank are the rank of the sequence in the order. A
- * call with two of the forms is refused. The root is no address, because
- * an address is at least one mask. unrank takes order and rank only, and
- * ordered takes no sequence.
+ * forms, or the sequences are in input (debruijn_plugin_rule_needs()): the
+ * argument seq is the sequence as a number, the argument addr is the
+ * address of the sequence, and the arguments order and rank are the rank
+ * of the sequence in the order. A call with two of the forms is refused.
+ * The root is no address, because an address is at least one mask. unrank
+ * takes order and rank only, and ordered takes no sequence.
  *
  * A number in a string is of up to 256 bits, in the notation that
  * strtoll() reads with the base 0, but without a + sign
@@ -240,7 +240,7 @@ static struct debruijn_wide
 debruijn_plugin_ranks (unsigned order)
 {
 	struct debruijn_wide ranks;
-	numeral_ones(ranks.limb, (1U << (order - 1U)) - order);
+	numeral_ones(ranks.limb, DEBRUIJN_WIDE_LIMBS, (1U << (order - 1U)) - order);
 	return ranks;
 }
 
@@ -293,8 +293,9 @@ debruijn_plugin_address (struct cstr_view  text,
 		/* Mask n expands a sequence of order n + 2, and is
 		 * 2^(n+1) - 1 bits wide. */
 		struct debruijn_wide value;
-		int const e = numeral_read(value.limb, part, *n ? base : 0, (1U << (*n + 1U)) - 1U);
-		if (e || numeral_width(value.limb) > 64U)
+		int const e = numeral_read(value.limb, DEBRUIJN_WIDE_LIMBS, &(size_t){0}, part,
+		                           *n ? base : 0, (1U << (*n + 1U)) - 1U);
+		if (e || numeral_width(value.limb, DEBRUIJN_WIDE_LIMBS) > 64U)
 			return EINVAL;
 		masks[(*n)++] = value.limb[0];
 	}
@@ -311,7 +312,7 @@ debruijn_plugin_address (struct cstr_view  text,
 static unsigned
 debruijn_plugin_order (struct debruijn_wide const *seq)
 {
-	unsigned const width = numeral_width(seq->limb);
+	unsigned const width = numeral_width(seq->limb, DEBRUIJN_WIDE_LIMBS);
 	return stdc_bit_width(width - (width > 2U) - (width == 2U && seq->limb[0] == 2U));
 }
 
@@ -394,7 +395,8 @@ debruijn_plugin_normalize (struct debruijn_wide *seq,
 {
 	if (order > DEBRUIJN_MAX_ORDER)
 		return debruijn_wide_normalize(seq, order);
-	return numeral_width(seq->limb) > 64U ? EINVAL : debruijn_normalize(&seq->limb[0], order);
+	return numeral_width(seq->limb, DEBRUIJN_WIDE_LIMBS) > 64U
+	       ? EINVAL : debruijn_normalize(&seq->limb[0], order);
 }
 
 /* Stores in @p *child the child of @p seed of the order @p order, from 2
@@ -479,11 +481,11 @@ debruijn_plugin_ordered (unsigned                    order,
                          void                       *arg)
 {
 	if (order > DEBRUIJN_MAX_ORDER ||
-	    (order == DEBRUIJN_MAX_ORDER && numeral_width(first->limb)))
+	    (order == DEBRUIJN_MAX_ORDER && numeral_width(first->limb, DEBRUIJN_WIDE_LIMBS)))
 		return debruijn_wide_ordered(order, first, limit, emit, arg);
 	/* debruijn_ordered() emits nothing from a rank past the last. */
 	struct debruijn_plugin_emit to = { emit, arg };
-	return debruijn_ordered(order, numeral_width(first->limb) > 32U ? UINT32_MAX
+	return debruijn_ordered(order, numeral_width(first->limb, DEBRUIJN_WIDE_LIMBS) > 32U ? UINT32_MAX
 	                                                                 : (unsigned)first->limb[0],
 	                        limit, debruijn_plugin_narrow, &to);
 }
@@ -714,7 +716,7 @@ debruijn_plugin_cycles_ (struct plugin_out          *out,
 	unsigned const bits = 1U << order;
 	/* A set bit of left is an index that is in no cycle yet. */
 	struct debruijn_wide left;
-	numeral_ones(left.limb, bits);
+	numeral_ones(left.limb, DEBRUIJN_WIDE_LIMBS, bits);
 	for (unsigned limb = 0; limb < (bits + 63U) >> 6U; ) {
 		if (!left.limb[limb]) {
 			++limb;
@@ -790,10 +792,10 @@ debruijn_plugin_whole (struct json_object   *val,
 	*n = (struct debruijn_wide){};
 	if (!json_object_is_type(val, json_type_string))
 		return jb_uint_checked(val, UINT64_MAX, &n->limb[0]);
-	int const e = numeral_read(n->limb, jb_view(val), 0, 0);
+	int const e = numeral_read(n->limb, DEBRUIJN_WIDE_LIMBS, &(size_t){0}, jb_view(val), 0, 0);
 	if (e != ERANGE)
 		return e ? EINVAL : 0;
-	numeral_ones(n->limb, NUMERAL_BITS);
+	numeral_ones(n->limb, DEBRUIJN_WIDE_LIMBS, NUMERAL_BITS);
 	return 0;
 }
 
@@ -969,8 +971,8 @@ debruijn_plugin_act (struct debruijn_plugin_call *c,
 		/* A mask is under 2^63, so a first of more than 64 bits is past
 		 * the last mask, as UINT64_MAX is. */
 		e = debruijn_plugin_children(out, normal, order,
-		                             numeral_width(c->first.limb) > 64U ? UINT64_MAX
-		                                                                : c->first.limb[0],
+		                             numeral_width(c->first.limb, DEBRUIJN_WIDE_LIMBS) > 64U
+		                             ? UINT64_MAX : c->first.limb[0],
 		                             c->limit);
 		break;
 	case DEBRUIJN_PLUGIN_WINDOWS:
@@ -1007,7 +1009,8 @@ debruijn_plugin_item (void             *call,
 	/* A sequence of order n is 2^n bits long. Without order, the place of
 	 * the sign bit of a negative number is unknown. */
 	struct debruijn_wide seq = {};
-	int const e = numeral_read(seq.limb, text, 0, c->order ? 1U << c->order : 0);
+	int const e = numeral_read(seq.limb, DEBRUIJN_WIDE_LIMBS, &(size_t){0}, text, 0,
+	                           c->order ? 1U << c->order : 0);
 	if (e) {
 		debruijn_plugin_no_number(c->out.slot, e, line);
 		return EINVAL;
@@ -1227,7 +1230,7 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 	enum debruijn_plugin_arg const arg = needs & A(MASK) ? DEBRUIJN_PLUGIN_ARG_MASK
 	                                                     : DEBRUIJN_PLUGIN_ARG_ROT;
 	if ((needs & (A(MASK) | A(ROT))) && debruijn_plugin_whole(of[arg], &c.number))
-		numeral_ones(c.number.limb, NUMERAL_BITS);
+		numeral_ones(c.number.limb, DEBRUIJN_WIDE_LIMBS, NUMERAL_BITS);
 	if ((seen & A(LIMIT)) && debruijn_plugin_uint(of[DEBRUIJN_PLUGIN_ARG_LIMIT], rule->cap,
 	                                              &c.limit))
 		c.limit = 0;

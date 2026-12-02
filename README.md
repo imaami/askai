@@ -29,7 +29,7 @@ direction for shared notes, stable members, and multiple execution routes.
 - C23 compiler
 - libcurl
 - json-c
-- GMP (for the plugin `collatz.so`)
+- GMP (for the plugins `bfft.so`, `collatz.so` and `debruijn.so`)
 - GNU Readline (for `askai-cli`)
 - utf8proc (for `askai-cli`)
 - OpenSSL 3.5 or later (libssl, libcrypto), and its `openssl` command for the

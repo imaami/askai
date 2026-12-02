@@ -2,7 +2,7 @@
  *
  * Pipes of records between the calls of a pipeline (src/pipeline.h), and
  * records as text. A record is a row of fields. A field is a whole number
- * of up to NUMERAL_BITS bits, in limbs, or a text, and it says how the
+ * of any size, in limbs, or a text, and it says how the
  * record prints it: a number in decimal, hexadecimal or binary with at
  * least so many digits, and the byte after the field. A call that reads a
  * record of a pipe gets views of its fields in the buffer of the pipe, so
@@ -48,8 +48,7 @@ struct pipe_field {
 		uint64_t const *limbs;  /**< a number: its limbs, the lowest first */
 		char const     *text;   /**< a text: its bytes */
 	};
-	uint32_t len;     /**< the limbs of a number, at most NUMERAL_LIMBS, or the
-	                       bytes of a text */
+	uint32_t len;     /**< the limbs of a number, or the bytes of a text */
 	uint16_t digits;  /**< the digits that a number prints at least */
 	uint8_t  form;    /**< enum pipe_form */
 	uint8_t  sep;     /**< the byte that prints after the field: ' ', '\t'
@@ -81,24 +80,32 @@ pipe_text (struct cstr_view text,
 	};
 }
 
-/** Stores the field @p field as a number in the NUMERAL_LIMBS limbs at @p n.
- *  A text field is read as numeral_read() reads it in the base 0, and a
- *  negative number stands for its two's complement in @p bits bits. Returns
- *  0, the error of numeral_read() for a text field, or ERANGE for a number
- *  field of more than NUMERAL_LIMBS limbs.
+/** Stores the field @p field as a number in the @p max limbs at @p n, and
+ *  the limbs of the number in @p *len, as numeral_read() does. A text field
+ *  is read as numeral_read() reads it in the base 0, and a negative number
+ *  stands for its two's complement in @p bits bits. Returns 0, the error of
+ *  numeral_read() for a text field, or ERANGE for a number field of more
+ *  than @p max limbs. A reader that needs no copy reads field->limbs.
  */
 static inline int
 pipe_field_number (struct pipe_field const *field,
                    uint64_t                *n,
-                   unsigned                 bits)
+                   size_t                   max,
+                   size_t                  *len,
+                   size_t                   bits)
 {
 	if (field->form == PIPE_TEXT)
-		return numeral_read(n, cstr_view_n(field->text, field->len), 0, bits);
-	memset(n, 0, NUMERAL_LIMBS * sizeof *n);
-	if (field->len > NUMERAL_LIMBS)
+		return numeral_read(n, max, len, cstr_view_n(field->text, field->len), 0, bits);
+	size_t used = field->len;
+	while (used && !field->limbs[used - 1])
+		--used;
+	*len = 0;
+	memset(n, 0, max * sizeof *n);
+	if (used > max)
 		return ERANGE;
-	if (field->len)
-		memcpy(n, field->limbs, field->len * sizeof *n);
+	if (used)
+		memcpy(n, field->limbs, used * sizeof *n);
+	*len = used;
 	return 0;
 }
 
@@ -126,9 +133,8 @@ struct pipe {
  * Appends a record of the @p n fields at @p fields to @p p, from 1 to
  * UINT16_MAX fields. A write may take @p p past PIPE_LIMIT words, and the
  * writer then yields (pipe_full()). Returns 0, EINVAL for a field of
- * another form, of another separator, or for a number of more than
- * NUMERAL_LIMBS limbs, EFBIG if @p p would hold more than PIPE_MAX words, or
- * ENOMEM. After an error, @p p is unchanged.
+ * another form or of another separator, EFBIG if @p p would hold more than
+ * PIPE_MAX words, or ENOMEM. After an error, @p p is unchanged.
  */
 extern int
 pipe_append (struct pipe             *p,

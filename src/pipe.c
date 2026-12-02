@@ -23,8 +23,7 @@ static bool
 pipe_valid (struct pipe_field const *f)
 {
 	bool const sep = !f->sep || f->sep == ' ' || f->sep == '\t' || f->sep == '.';
-	return sep && f->form < PIPE_FORMS &&
-	       (f->form == PIPE_TEXT || (f->len <= NUMERAL_LIMBS && f->digits <= NUMERAL_BITS));
+	return sep && f->form < PIPE_FORMS;
 }
 
 int
@@ -147,20 +146,19 @@ pipe_split (struct cstr_view   line,
 }
 
 /* Appends the number of the field @p f to @p out as its form says.
- * Returns false if memory runs out.
+ * Returns 0 or ENOMEM.
  */
-static bool
+static int
 pipe_print_number (struct pipe_field const *f,
                    struct dstr             *out)
 {
 	static char const *const prefix[] = { [PIPE_0X] = "0x", [PIPE_0B] = "0b" };
-	uint64_t number[NUMERAL_LIMBS] = {};
-	if (f->len)
-		memcpy(number, f->limbs, f->len * sizeof *number);
-	struct numeral_text const text =
-		f->form == PIPE_DEC ? numeral_decimal(number)
-		: numeral_digits(number, f->form == PIPE_0B ? 1 : 4, f->digits ? f->digits : 1);
-	return (!prefix[f->form] || dstr_cat(out, prefix[f->form])) && dstr_cat(out, text.text);
+	static uint8_t const base[] = {
+		[PIPE_DEC] = 10, [PIPE_HEX] = 16, [PIPE_0X] = 16, [PIPE_0B] = 2
+	};
+	if (prefix[f->form] && !dstr_cat(out, prefix[f->form]))
+		return ENOMEM;
+	return numeral_print(f->limbs, f->len, base[f->form], f->digits, out);
 }
 
 int
@@ -172,10 +170,10 @@ pipe_print (struct pipe_field const *fields,
 		struct pipe_field const *const f = &fields[i];
 		if (!pipe_valid(f))
 			return EINVAL;
-		bool const ok = f->form == PIPE_TEXT ? dstr_cat_n(out, f->text, f->len) != nullptr
-		                                     : pipe_print_number(f, out);
+		int const e = f->form != PIPE_TEXT ? pipe_print_number(f, out)
+		            : dstr_cat_n(out, f->text, f->len) ? 0 : ENOMEM;
 		char const end = i + 1 < n ? (char)f->sep : '\n';
-		if (!ok || (end && !dstr_cat_n(out, &end, 1)))
+		if (e || (end && !dstr_cat_n(out, &end, 1)))
 			return ENOMEM;
 	}
 	return 0;

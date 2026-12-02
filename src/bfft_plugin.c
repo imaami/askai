@@ -118,14 +118,14 @@ bfft_plugin_result (struct plugin_out *out,
                     char const        *what)
 {
 	uint64_t n[NUMERAL_LIMBS];
-	int const e = numeral_read(n, text, 0, bits);
+	int const e = numeral_read(n, NUMERAL_LIMBS, &(size_t){0}, text, 0, bits);
 	if (e == EINVAL) {
 		mcp_slot_tellf(out->slot, TOOL_FAILED, "%s must be an integer without a + sign: "
 		               "hexadecimal after 0x, binary after 0b, octal after 0, else "
 		               "decimal.", what);
 		return EINVAL;
 	}
-	if (e || numeral_width(n) > bits) {
+	if (e || numeral_width(n, NUMERAL_LIMBS) > bits) {
 		mcp_slot_tellf(out->slot, TOOL_FAILED, "%s does not fit in %u bits.", what, bits);
 		return EINVAL;
 	}

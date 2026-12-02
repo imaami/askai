@@ -303,6 +303,12 @@ $Otests/collatz: $Otests/collatz.c.o $Otests/src/collatz.c.o $Otests/src/collatz
 $Otests/collatz.c.o $Otests/src/collatz.c.o $Otests/src/collatz_tape.c.o \
 $Otests/src/collatz_word.c.o: CPPFLAGS += $(GMP_INCLUDES)
 
+$Otests/pipe: $Otests/pipe.c.o $Otests/src/pipe.c.o $Otests/src/numeral.c.o $Otests/src/dstr.c.o \
+              $Otests/src/util.c.o
+	$(CC) $(TEST_FLAGS) $(CFLAGS) $(LDFLAGS) -o "$@" $^ $(GMP_LIBS)
+
+$Otests/src/numeral.c.o: CPPFLAGS += $(GMP_INCLUDES)
+
 check-journal: $Otests/journal
 	@directory=$$(mktemp -d) || exit 1; \
 	trap 'rm -rf "$$directory"' EXIT; \
@@ -369,7 +375,7 @@ $(addprefix $Otests/,cli_input cli_state cli_ui git_run journal member store): \
 
 # The unit tests. Each test links the object of its own source and the
 # objects of the files of src/ that the lines below list.
-override UNIT := bfft buf datauri debruijn graph handle instance ledger pipe ref turn
+override UNIT := bfft buf datauri debruijn graph handle instance ledger ref turn
 
 $Otests/bfft: $Otests/src/bfft.c.o
 $Otests/buf: $Otests/src/buf.c.o
@@ -379,8 +385,6 @@ $Otests/debruijn: $(addprefix $Otests/src/,debruijn.c.o debruijn_order.c.o debru
 $Otests/graph: $Otests/src/graph.c.o $Otests/src/buf.c.o
 $Otests/handle $Otests/instance $Otests/ledger $Otests/turn: $Otests/src/log.c.o
 $Otests/ledger: $Otests/src/dstr.c.o
-$Otests/pipe: $Otests/src/pipe.c.o $Otests/src/numeral.c.o $Otests/src/dstr.c.o \
-             $Otests/src/util.c.o
 
 $(UNIT:%=$Otests/%): $Otests/%: $Otests/%.c.o
 	$(CC) $(TEST_FLAGS) $(CFLAGS) $(LDFLAGS) -o "$@" $^

@@ -67,9 +67,7 @@ check_records (void)
 	CHECK(pipe_take(&p, got, 4, &n) == ENODATA);
 	/* Refused fields leave the pipe as it was. */
 	p.ended = 0;
-	struct pipe_field bad = pipe_number(big, 5, PIPE_DEC, 0, 0);
-	CHECK(pipe_append(&p, &bad, 1) == EINVAL);
-	bad = pipe_number(big, 1, PIPE_DEC, 0, ',');
+	struct pipe_field bad = pipe_number(big, 1, PIPE_DEC, 0, ',');
 	CHECK(pipe_append(&p, &bad, 1) == EINVAL);
 	bad.form = PIPE_FORMS;
 	CHECK(pipe_append(&p, &bad, 1) == EINVAL && pipe_append(&p, row, 0) == EINVAL);
@@ -120,16 +118,57 @@ check_text (void)
 	      fields[2].len == 1 && fields[2].text[0] == '7');
 	/* A field as a number: a text field is read, a number field is as
 	 * it is. */
-	uint64_t number[NUMERAL_LIMBS];
-	CHECK(!pipe_field_number(&fields[0], number, 0) && number[0] == 0x21d);
+	uint64_t number[4];
+	size_t len = 9;
+	CHECK(!pipe_field_number(&fields[0], number, 4, &len, 0) && number[0] == 0x21d &&
+	      len == 1);
 	CHECK(pipe_split(CSTR_VIEW(" \t\r"), fields, 8) == 0);
 	CHECK(pipe_split(CSTR_VIEW("a b c"), fields, 2) == 2 && fields[1].sep == 0);
-	CHECK(!pipe_field_number(&row[0], number, 0) && number[0] == 0x09af && !number[1]);
+	CHECK(!pipe_field_number(&row[0], number, 4, &len, 0) && number[0] == 0x09af &&
+	      !number[1] && len == 1);
 	struct pipe_field const neg = pipe_text(CSTR_VIEW("-1"), 0);
-	CHECK(pipe_field_number(&neg, number, 0) == EDOM);
-	CHECK(!pipe_field_number(&neg, number, 8) && number[0] == 0xff);
+	CHECK(pipe_field_number(&neg, number, 4, &len, 0) == EDOM && !len);
+	CHECK(!pipe_field_number(&neg, number, 4, &len, 8) && number[0] == 0xff && len == 1);
 	struct pipe_field const wide = pipe_number(masks, 4, PIPE_DEC, 0, 0);
-	CHECK(!pipe_field_number(&wide, number, 0) && number[3] == 10548);
+	CHECK(!pipe_field_number(&wide, number, 4, &len, 0) && number[3] == 10548 && len == 4);
+	CHECK(pipe_field_number(&wide, number, 3, &len, 0) == ERANGE && !len);
+}
+
+/* A number of 2^20 bits through a pipe, printed in each base and read
+ * back from its text.
+ */
+static void
+check_huge (void)
+{
+	enum { LIMBS = (1 << 20) / 64 };
+	static uint64_t number[LIMBS];
+	static uint64_t back[LIMBS + 1];
+	uint64_t state = 7;
+	for (size_t k = 0; k < LIMBS; ++k)
+		number[k] = state = state * UINT64_C(6364136223846793005) + 1442695040888963407;
+	number[LIMBS - 1] |= UINT64_C(1) << 63;
+	struct pipe p = {};
+	struct pipe_field const in = pipe_number(number, LIMBS, PIPE_DEC, 0, 0);
+	CHECK(!pipe_append(&p, &in, 1) && pipe_full(&p));
+	struct pipe_field got;
+	size_t n = 0;
+	CHECK(!pipe_take(&p, &got, 1, &n) && n == 1 && got.len == LIMBS && got.limbs != number &&
+	      !memcmp(got.limbs, number, sizeof number));
+	static uint8_t const forms[] = { PIPE_DEC, PIPE_0X, PIPE_0B };
+	for (size_t i = 0; i < sizeof forms; ++i) {
+		struct pipe_field const f = pipe_number(got.limbs, got.len, forms[i], 0, 0);
+		struct dstr out = DSTR_INIT;
+		CHECK(!pipe_print(&f, 1, &out));
+		size_t const chars = dstr_len(&out);
+		CHECK(chars == (forms[i] == PIPE_DEC ? 315653 + 1 : forms[i] == PIPE_0X ? 262147 : 1048579));
+		struct pipe_field const text = pipe_text(cstr_view_n(dstr_get(&out), chars - 1), 0);
+		size_t len = 0;
+		CHECK(!pipe_field_number(&text, back, LIMBS + 1, &len, 0) && len == LIMBS &&
+		      !memcmp(back, number, sizeof number));
+		CHECK(pipe_field_number(&text, back, LIMBS - 1, &len, 0) == ERANGE);
+		dstr_cleanup(&out);
+	}
+	pipe_fini(&p);
 }
 
 int
@@ -137,5 +176,6 @@ main (void)
 {
 	check_records();
 	check_text();
+	check_huge();
 	return check_report("pipe");
 }
