@@ -155,8 +155,11 @@ bfft_plugin_step (struct mcp_slot *slot)
 {
 	void **own = mcp_slot_own(slot);
 	struct bfft_plugin_call *const c = own ? *own : nullptr;
-	if (c)
+	/* The step can run on an idle loop, with another slot (TOOL_AWAY). */
+	if (c) {
+		c->slot = slot;
 		(void)mcp_slot_records(slot, bfft_plugin_record, c);
+	}
 }
 
 /* The drop() of the kind: frees the call of @p slot. */
@@ -322,7 +325,7 @@ struct plugin const askai_plugin = {
 			.start      = bfft_plugin_start,
 			.step       = bfft_plugin_step,
 			.drop       = bfft_plugin_drop,
-			.flags      = TOOL_LENT | TOOL_PAGED | TOOL_DETACH,
+			.flags      = TOOL_LENT | TOOL_PAGED | TOOL_DETACH | TOOL_AWAY,
 		},
 	},
 };

@@ -2057,6 +2057,22 @@ instance, with these exceptions:
   A call that starts after the reload in an older request, for example a tool
   call in a turn of an `ask_ai` call, gets a new instance for that call alone.
 
+A kind with the flag `TOOL_AWAY` (`src/tool.h`) lets the steps of its calls
+run on an idle loop: a client loop that serves no connection and runs no
+task. The first slice of a call, in `start()`, runs on the loop of its
+connection, and each later step goes to an idle loop if one is, and else
+runs on the loop of the call. On the idle loop, `step()` gets a stand-in
+slot that holds the call's own word, its input and its output, and the call
+API acts on the stand-in alone. The call comes back to its loop when it
+ends, when it asks for no step, and after each MiB of output. Such a plugin
+has no instances, which belong to one loop, and its `step()` uses the slot
+that it gets and the loop of `mcp_slot_loop()`, not a slot or a loop that
+it kept from `start()`. The collatz, debruijn and bfft plugins set the flag.
+A stage of a pipeline runs on the loop of its pipeline. While a long call
+runs on another loop, the loop of the client answers its other requests at
+once: a ping took 8.5 ms at the median during a collatz call of steps of
+8 ms on one loop, and 0.22 ms with four loops.
+
 A plugin may not use a socket or libcurl itself, because a plugin starts no
 thread and never blocks. A call of a plugin's tool sends an HTTP request
 through `askai` with `mcp_slot_fetch()` instead (`src/mcp.h`, `src/web.h`).

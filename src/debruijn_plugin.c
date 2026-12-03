@@ -1104,8 +1104,11 @@ debruijn_plugin_step (struct mcp_slot *slot)
 {
 	void **own = mcp_slot_own(slot);
 	struct debruijn_plugin_call *const c = own ? *own : nullptr;
-	if (c)
+	/* The step can run on an idle loop, with another slot (TOOL_AWAY). */
+	if (c) {
+		c->slot = slot;
 		(void)mcp_slot_records(slot, debruijn_plugin_item, c);
+	}
 }
 
 /* The drop() of the kind: frees the call of @p slot. */
@@ -1392,7 +1395,7 @@ struct plugin const askai_plugin = {
 			.start = debruijn_plugin_start,
 			.step = debruijn_plugin_step,
 			.drop = debruijn_plugin_drop,
-			.flags = TOOL_LENT | TOOL_PAGED,
+			.flags = TOOL_LENT | TOOL_PAGED | TOOL_AWAY,
 		},
 	},
 };

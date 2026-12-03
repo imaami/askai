@@ -22301,6 +22301,82 @@ def check_bfft(binary, up, bfft):
           "its pages, refused actions, widths, numbers, lines and arguments: PASS")
 
 
+def check_away(binary, up, collatz, bfft):
+    """Calls on idle loops (src/mcp_away.c): the steps of a call of collatz or
+    bfft, whose kinds have TOOL_AWAY, run on another client loop that serves
+    no connection and runs no task, and on the loop of the call if no loop
+    is idle. The outputs are the same with one loop and with four, an output
+    of megabytes comes home a share at a time, a call that fails on the
+    runner fails at home, a client's job runs on an idle loop too, and a
+    client that closes its connection cancels the steps on the runner."""
+    with tempfile.TemporaryDirectory() as d:
+        path = f"{os.path.realpath(d)}/askai.json"
+        with open(path, "w") as f:
+            json.dump(grouped({"url": up.url(), "plugins": [{"path": collatz}, {"path": bfft}],
+                               "client-jobs": True}), f)
+        os.chmod(path, 0o600)
+
+        def call(ai, name, **arguments):
+            status, _, body = ai.rpc("tools/call", {"name": name, "arguments": arguments})
+            assert status == 200 and "result" in body, (status, body)
+            return body["result"]
+
+        rng = random.Random(9)
+        numbers = "".join(f"{rng.getrandbits(32)}\n" for _ in range(60000))
+        cases = (("collatz", {"action": "sums", "bits": 12000, "seed": 3}),
+                 ("collatz", {"action": "table", "bits": 30000, "seed": 1}),
+                 ("collatz", {"action": "rows", "bits": 12000, "seed": 3}),
+                 ("bfft", {"action": "enc", "bits": 32, "input": numbers}))
+        results = {}
+        for loops in (1, 4):
+            with Askai(binary, "-c", path, loops=loops) as ai:
+                results[loops] = [call(ai, tool, **arguments) for tool, arguments in cases]
+                values = ai.metrics()
+                submitted = values["askai_tasks_submitted_total"]
+                assert submitted == values['askai_tasks_ended_total{end="done"}'], values
+                # The table and the rows are megabytes, which come home a
+                # MiB at a time, the rows up to the limit of the output.
+                assert submitted == 0 if loops == 1 else submitted >= len(cases) + 16, values
+                if loops == 1:
+                    continue
+                # A client's job of collatz runs on an idle loop too.
+                started = text_of(call(ai, "background", tool="collatz",
+                                       arguments=dict(cases[0][1])))
+                job = re.fullmatch(r"Started job ([0-9a-f]{32})\. .*", started).group(1)
+                call(ai, "wait", seconds=10, jobs=[job])
+                assert text_of(call(ai, "jobs", action="result", job=job)).endswith(
+                    text_of(results[loops][0])), job
+                assert ai.metrics()["askai_tasks_submitted_total"] > submitted
+        assert results[1] == results[4]
+        assert not results[1][0].get("isError") and results[1][2]["isError"] and \
+            text_of(results[1][2]).startswith("The output is over 16777216 bytes at step ")
+
+        # A client that closes its connection cancels the steps of its call
+        # on the runner, which takes no more steps then. The sums of 65536
+        # 1 bits take many seconds.
+        with Askai(binary, "-c", path, loops=4) as ai:
+            def cpu():
+                with open(f"/proc/{ai.proc.pid}/stat") as f:
+                    ticks = sum(map(int, f.read().rsplit(")", 1)[1].split()[11:13]))
+                return ticks / os.sysconf("SC_CLK_TCK")
+
+            with socket.create_connection(("127.0.0.1", ai.port), 10) as sock:
+                sock.sendall(rpc_request(7, {"name": "collatz", "arguments": {
+                    "action": "sums", "n": hex((1 << 65536) - 1)}}, "tools/call"))
+                used = cpu()
+                time.sleep(0.5)
+                assert cpu() - used > 0.2, "the call does not run"
+                assert ai.metrics()["askai_tasks_submitted_total"] == 1
+            time.sleep(0.3)
+            used = cpu()
+            time.sleep(0.5)
+            assert cpu() - used < 0.1, "the steps of the call of a closed connection still run"
+            values = ai.metrics()
+            assert values['askai_tasks_ended_total{end="cancelled"}'] == 1, values
+    print("away: the same outputs with one loop and with four, outputs of megabytes in "
+          "parts, a failure on the runner, a client's job, a closed connection: PASS")
+
+
 def check_pipeline(binary, up, debruijn, bfft, collatz):
     """The tool pipeline (src/pipeline.c), which --pipeline offers: debruijn
     into bfft against the calls of each tool, a round trip of four calls,
@@ -23468,6 +23544,7 @@ def main():
                       lambda binary, up: check_collatz(binary, up, collatz),
                       lambda binary, up: check_bfft(binary, up, bfft),
                       lambda binary, up: check_pipeline(binary, up, debruijn, bfft, collatz),
+                      lambda binary, up: check_away(binary, up, collatz, bfft),
                       check_classes,
                       check_shutdown,
                       check_watchdog, check_stalled_stderr):

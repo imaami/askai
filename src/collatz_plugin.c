@@ -2363,9 +2363,15 @@ static void
 collatz_plugin_step (struct mcp_slot *slot)
 {
 	void **const own = slot ? mcp_slot_own(slot) : nullptr;
+	struct collatz_plugin_call *const c = own ? *own : nullptr;
 
-	if (own && *own)
-		(void)collatz_plugin_call_slice(*own, COLLATZ_PLUGIN_SLICE);
+	/* The step can run on an idle loop, with another slot and loop
+	 * (TOOL_AWAY). */
+	if (c) {
+		c->out.slot = slot;
+		c->loop = mcp_slot_loop(slot);
+		(void)collatz_plugin_call_slice(c, COLLATZ_PLUGIN_SLICE);
+	}
 }
 
 /* The drop() of the kind: frees the call in @p slot. */
@@ -3008,7 +3014,7 @@ struct plugin const askai_plugin = {
 			.step       = collatz_plugin_step,
 			.drop       = collatz_plugin_drop,
 			.flags      = TOOL_LENT | TOOL_PAGED | TOOL_DETACH
-			              | TOOL_STREAM,
+			              | TOOL_STREAM | TOOL_AWAY,
 		},
 	},
 };
