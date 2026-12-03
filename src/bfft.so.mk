@@ -1,6 +1,7 @@
 override SRC_bfft.so := \
   bfft_plugin.c         \
   bfft.c                \
+  morton.c              \
   dstr.c                \
   numeral.c             \
   util.c

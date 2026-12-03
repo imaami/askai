@@ -2,9 +2,9 @@
  *
  * The binary transforms of the bfft experiments (bfft.h). A number of up
  * to 64 bits is one word, and a pass of a transform splits each group of
- * bits of the word with a few exchanges of bits. A wider number is split
- * into its even bits and its odd bits limb by limb, down to one limb, and
- * a pass of it writes the split at the scratch of the caller.
+ * bits of the word into its even bits and its odd bits (morton.h). A wider
+ * number is split limb by limb, down to one limb, and a pass of it writes
+ * the split at the scratch of the caller.
  */
 #include <stdbit.h>
 #include <stddef.h>
@@ -12,6 +12,7 @@
 
 #include "bfft.h"
 #include "compat.h"
+#include "morton.h"
 
 /* lows[i]: the low half of each group of 2^(i+1) bits of a word. */
 static uint64_t const bfft_lows[] = {
@@ -19,51 +20,6 @@ static uint64_t const bfft_lows[] = {
 	UINT64_C(0x0f0f0f0f0f0f0f0f), UINT64_C(0x00ff00ff00ff00ff),
 	UINT64_C(0x0000ffff0000ffff), UINT64_C(0x00000000ffffffff),
 };
-
-/* moves[i]: the bits that the step i of a split exchanges with the bits
- * 2^i above them. The steps 0 to log2(bits) - 2 move the even bits of each
- * group of bits bits to the low half of the group, and the odd bits to its
- * high half.
- */
-static uint64_t const bfft_moves[] = {
-	UINT64_C(0x2222222222222222), UINT64_C(0x0c0c0c0c0c0c0c0c),
-	UINT64_C(0x00f000f000f000f0), UINT64_C(0x0000ff000000ff00),
-	UINT64_C(0x00000000ffff0000),
-};
-
-/* Exchanges the bits of @p d that @p mask selects with the bits @p shift
- * above them.
- */
-static const_inline uint64_t
-bfft_swap (uint64_t d,
-           uint64_t mask,
-           unsigned shift)
-{
-	uint64_t const t = (d ^ d >> shift) & mask;
-	return d ^ t ^ t << shift;
-}
-
-/* Moves the even bits of each group of @p bits bits of @p d to the low half
- * of the group, and its odd bits to the high half.
- */
-static uint64_t
-bfft_split (uint64_t d,
-            unsigned bits)
-{
-	for (unsigned i = 0; 4U << i <= bits; ++i)
-		d = bfft_swap(d, bfft_moves[i], 1U << i);
-	return d;
-}
-
-/* The inverse of bfft_split(). */
-static uint64_t
-bfft_join (uint64_t d,
-           unsigned bits)
-{
-	for (unsigned i = stdc_trailing_zeros(bits) - 1U; i--; )
-		d = bfft_swap(d, bfft_moves[i], 1U << i);
-	return d;
-}
 
 /* enc of the word @p d of @p bits bits. Each pass keeps the even bits xor
  * the odd bits above the passes before it, and the next pass takes the odd
@@ -76,7 +32,7 @@ bfft_enc_word (uint64_t d,
 	uint64_t ret = 0;
 	unsigned at = 0;
 	for (unsigned half = bits >> 1; half; half >>= 1) {
-		uint64_t const split = bfft_split(d, half << 1);
+		uint64_t const split = morton_word_deinterleave(d, half << 1);
 		d = split >> half;
 		ret |= ((split ^ d) & ((UINT64_C(1) << half) - 1U)) << at;
 		at += half;
@@ -95,7 +51,7 @@ bfft_dec_word (uint64_t f,
 	uint64_t d = f >> (bits - 1U);
 	for (unsigned half = 1; half < bits; half <<= 1) {
 		uint64_t const even = (f >> (bits - 2U * half) ^ d) & ((UINT64_C(1) << half) - 1U);
-		d = bfft_join(even | d << half, half << 1);
+		d = morton_word_interleave(even | d << half, half << 1);
 	}
 	return d;
 }
@@ -108,7 +64,7 @@ bfft_reenc_word (uint64_t d,
                  unsigned bits)
 {
 	for (unsigned half = bits >> 1; half; half >>= 1) {
-		d = bfft_split(d, half << 1);
+		d = morton_word_deinterleave(d, half << 1);
 		d ^= d >> half & bfft_lows[stdc_trailing_zeros(half)];
 	}
 	return d;
@@ -135,12 +91,7 @@ bfft_pass (uint64_t *n,
            uint64_t *split)
 {
 	size_t const half = limbs >> 1;
-	for (size_t i = 0; i < half; ++i) {
-		uint64_t const low = bfft_split(n[2 * i], 64);
-		uint64_t const high = bfft_split(n[2 * i + 1], 64);
-		split[i] = (uint32_t)low | high << 32;
-		split[half + i] = low >> 32 | (high & UINT64_C(0xffffffff00000000));
-	}
+	morton_deinterleave(split, split + half, n, half);
 	for (size_t i = 0; i < half; ++i) {
 		n[i] = split[i] ^ split[half + i];
 		n[half + i] = split[half + i];
@@ -161,12 +112,7 @@ bfft_unpass (uint64_t *n,
 		split[i] = n[i] ^ n[half + i];
 		split[half + i] = n[half + i];
 	}
-	for (size_t i = 0; i < half; ++i) {
-		uint64_t const even = split[i];
-		uint64_t const odd = split[half + i];
-		n[2 * i] = bfft_join((uint32_t)even | odd << 32, 64);
-		n[2 * i + 1] = bfft_join(even >> 32 | (odd & UINT64_C(0xffffffff00000000)), 64);
-	}
+	morton_interleave(n, split, split + half, half);
 }
 
 /* enc of the @p limbs limbs at @p n, a power of two from 2: a pass, then
