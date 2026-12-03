@@ -131,10 +131,11 @@ struct pipe {
 
 /**
  * Appends a record of the @p n fields at @p fields to @p p, from 1 to
- * UINT16_MAX fields, each of less than 4 GiB. A write may take @p p past PIPE_LIMIT words, and the
- * writer then yields (pipe_full()). Returns 0, EINVAL for a field of
- * another form or of another separator, EFBIG if @p p would hold more than
- * PIPE_MAX words, or ENOMEM. After an error, @p p is unchanged.
+ * UINT16_MAX fields, each of less than 4 GiB. A write may take @p p past
+ * PIPE_LIMIT words, and the writer then yields (pipe_full()). Returns 0,
+ * EINVAL for a field of another form or of another separator, EFBIG if
+ * @p p would hold more than PIPE_MAX words, or ENOMEM. After an error,
+ * @p p is unchanged.
  */
 extern int
 pipe_append (struct pipe             *p,

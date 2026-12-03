@@ -2777,8 +2777,11 @@ plugin has no options:
 { "path": "/usr/libexec/askai/bfft.so" }
 ```
 
-`bits` is the width of the numbers, a power of two from 2 to 2^27: a
-number of 2^27 bits is 16 MiB, the most that a pipe holds. The
+`bits` is the width of the numbers, a power of two from 2 to 2^26: a
+number of 2^26 bits is 8 MiB, and its record fits in a pipe, which holds
+16 MiB at most. As text, a number of 2^26 bits is 16 MiB of hexadecimal
+digits, more than the output of a call can be, so at that width only a
+call whose numbers go to the next call of a pipeline can write them. The
 even bits of a number of 2k bits are its bits 0, 2, 4 and so on, as a
 number of k bits, and its odd bits are its bits 1, 3, 5 and so on. The
 actions:

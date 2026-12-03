@@ -1,6 +1,6 @@
 /* bfft_plugin.c - a plugin with one tool, bfft, that computes the binary
  * transforms of src/bfft.h of numbers whose width is a power of two from 2
- * to 2^27 bits: enc, dec, reenc and rev.
+ * to 2^26 bits: enc, dec, reenc and rev.
  *
  * The output of a call is records, one for each number, of one number
  * field (src/pipe.h). askai prints a record as a line of 0x and bits / 4
@@ -11,10 +11,12 @@
  * numeral_read() reads (src/numeral.h), or the numbers are the first fields
  * of the records of the input of the call (mcp_slot_records()): the lines of
  * the argument input, or the records of the call before in a pipeline
- * (mcp_slot_piped()). A
- * negative number stands for its two's complement in bits bits, and a
- * number that does not fit in bits bits is refused. A width of 2^27 bits is
- * 16 MiB, the most that a pipe holds (PIPE_MAX).
+ * (mcp_slot_piped()). A negative number stands for its two's complement in
+ * bits bits, and a number that does not fit in bits bits is refused. A
+ * number of 2^26 bits is 8 MiB, and its record fits in a pipe, which holds
+ * 16 MiB at most (PIPE_MAX). As text, its 2^24 hexadecimal digits are more
+ * than the output of a call can be, so at that width only a call whose
+ * numbers go to the next call of a pipeline can write them.
  *
  * The plugin defines no options and creates no instances. check_bfft
  * (tests/askai.py) runs it.
@@ -36,9 +38,11 @@
 PLUGIN_MANIFEST(.name = "bfft", .tools = { "bfft" });
 
 enum {
-	BFFT_PLUGIN_BITS = 1 << 27,  /* the width of a number, at most */
+	BFFT_PLUGIN_BITS = 1 << 26,  /* the width of a number, at most */
 };
-static_assert(BFFT_PLUGIN_BITS / 64 <= PIPE_MAX, "a number fits in a pipe");
+/* A record of one number is a header word, the two header words of its
+ * field and its limbs (src/pipe.c). */
+static_assert(BFFT_PLUGIN_BITS / 64 + 3 <= PIPE_MAX, "a record of a number fits in a pipe");
 
 /* The arguments of the tool: X(ID, name). */
 #define BFFT_PLUGIN_ARG_LIST(X) \
@@ -175,7 +179,7 @@ static struct json_object *
 bfft_plugin_definition (void const *service)
 {
 	(void)service;
-	static_assert(BFFT_PLUGIN_BITS == 134217728, "the width in the texts");
+	static_assert(BFFT_PLUGIN_BITS == 67108864, "the width in the texts");
 	struct jb_form forms[BFFT_PLUGIN_ACTIONS * array_size(bfft_plugin_forms)];
 	size_t n = 0;
 	for (size_t action = 0; action < BFFT_PLUGIN_ACTIONS; ++action)
@@ -186,7 +190,7 @@ bfft_plugin_definition (void const *service)
 	struct json_object *def = json_tokener_parse(
 		"{\"name\":\"bfft\",\"title\":\"Binary transforms\","
 		"\"description\":\"Transforms of numbers of bits bits, a power of two from 2 to "
-		"2^27, like a fast Fourier transform with bits and xor. The even bits of a "
+		"2^26, like a fast Fourier transform with bits and xor. The even bits of a "
 		"number of 2k bits are its bits 0, 2, 4 and so on as a number of k bits, and "
 		"the odd bits are its bits 1, 3, 5 and so on. Pass one number in n, or lines in "
 		"input that each start with a number, such as the output of debruijn; in a "
@@ -204,8 +208,8 @@ bfft_plugin_definition (void const *service)
 		"xor the odd bits. reenc is its own inverse: bit i is the xor of the bits j whose "
 		"index has a 1 wherever i reversed in log2(bits) bits has one (the binary Moebius "
 		"transform in bit-reversed order). rev: the bits in reverse order.\"},"
-		"\"bits\":{\"type\":\"integer\",\"minimum\":2,\"maximum\":134217728,"
-		"\"description\":\"The width of the numbers: a power of two from 2 to 2^27.\"},"
+		"\"bits\":{\"type\":\"integer\",\"minimum\":2,\"maximum\":67108864,"
+		"\"description\":\"The width of the numbers: a power of two from 2 to 2^26.\"},"
 		"\"n\":{\"type\":[\"integer\",\"string\"],\"description\":\"The number, as a "
 		"JSON integer or as a string without a + sign: hexadecimal after 0x, binary "
 		"after 0b, octal after 0, else decimal. A negative number stands for its two's "
@@ -254,7 +258,7 @@ bfft_plugin_start (struct mcp_slot    *slot,
 		? CSTR_VIEW("The action argument must be one of: "
 		            XL_JOIN(", ", ", ", BFFT_PLUGIN_ACTION_LIST(XL_TEXT)) ".")
 		: bits < 2 || bits > BFFT_PLUGIN_BITS || bits & (bits - 1)
-		? CSTR_VIEW("The bits argument must be a power of two from 2 to 134217728.")
+		? CSTR_VIEW("The bits argument must be a power of two from 2 to 67108864.")
 		: !n == !records || (input && mcp_slot_piped(slot))
 		? CSTR_VIEW("Pass one number in n or lines in input.")
 		: base != 2 && base != 16

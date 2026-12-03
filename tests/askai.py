@@ -22165,7 +22165,7 @@ def check_bfft(binary, up, bfft):
             assert [t["name"] for t in tools] == ["ask_ai", "bfft"], tools
             schema = tools[1]["inputSchema"]
             assert schema["properties"]["action"]["enum"] == ["enc", "dec", "reenc", "rev"] and \
-                schema["properties"]["bits"]["maximum"] == 1 << 27 and \
+                schema["properties"]["bits"]["maximum"] == 1 << 26 and \
                 schema["required"] == ["action", "bits"] and \
                 schema["additionalProperties"] is False and \
                 schema["properties"]["offset"]["description"] == OFFSET_ABOUT, schema
@@ -22225,10 +22225,10 @@ def check_bfft(binary, up, bfft):
             # Refusals.
             assert refused(ai, action="fft", bits=8, n=1) == \
                 "The action argument must be one of: enc, dec, reenc, rev."
-            for bits in (None, 0, 1, 3, 12, 1 << 28, "8"):
+            for bits in (None, 0, 1, 3, 12, 1 << 27, "8"):
                 assert refused(ai, action="enc", n=1, **({} if bits is None else
                                                          {"bits": bits})) == \
-                    "The bits argument must be a power of two from 2 to 134217728.", bits
+                    "The bits argument must be a power of two from 2 to 67108864.", bits
             # A number of 2^20 bits: dec inverts enc, and reenc and rev
             # are their own inverses.
             huge = rng.getrandbits(1 << 20) | 1 << ((1 << 20) - 1)
@@ -22353,6 +22353,11 @@ def check_pipeline(binary, up, debruijn, bfft, collatz):
             assert ok(ai, calls=[step("bfft", action="enc", bits=1 << 20, n=hex(huge)),
                                  step("bfft", action="dec", bits=1 << 20)]) == \
                 f"0x{huge:0{1 << 18}x}\n"
+            # The widest number of bfft, -1 in 2^26 bits, goes through a pipe,
+            # but its 16 MiB of digits are more than the output of a call.
+            assert refused(ai, calls=[step("bfft", action="enc", bits=1 << 26, n=-1),
+                                      step("bfft", action="dec", bits=1 << 26)]) == \
+                "Call 2 (bfft) failed: The output would be over 16 MiB."
             # A tool that writes text gives the records of its lines when it
             # ends, and the next stage reads the first field of each.
             assert ok(ai, calls=[step("collatz", action="number", n=27),
