@@ -2469,15 +2469,16 @@ from the groups alone: the length, the number of 1 bits, the number of
 groups and the lowest 1 bit. A call fails if a product differs.
 
 The number of a call is `n`, or a pseudorandom number. `n` is a JSON integer
-from 1 to 18446744073709551614, or a string of a number of up to 65536 bits
-in the notation that `strtoll()` reads with the base 0, without a sign:
+from 1 to 18446744073709551614, or a string of a number of up to 16777216
+(2^24) bits in the notation that `strtoll()` reads with the base 0, without
+a sign:
 hexadecimal after `0x`, binary after `0b`, octal after `0`, and else
 decimal. A larger number is passed as a string. In the arguments that an AI
 writes for a call, json-c stores every JSON integer over
 18446744073709551615 as 18446744073709551615, so the tool refuses that value
 of `n`, `first`, `steps` and `seed`. The 0 bits at the low end of `n` are
 removed before step 0. With `bits` in place of `n`, the number is a
-pseudorandom odd number of `bits` bits, from 1 to 65536. The same `bits`,
+pseudorandom odd number of `bits` bits, from 1 to 16777216. The same `bits`,
 `seed` and `runs` are the same number in every call. `seed` is 0 by default.
 With `runs:true`, the number is long runs of 1 bits and of 0 bits in turn.
 `action:"number"` prints the number, so that another program can read it.
@@ -2495,8 +2496,9 @@ notation, that are put below the number of `n` or of `bits`: that number is
 shifted left by the count of the digits of `low`, and the digits are added.
 The 0 digits at the high end of `low` count, so `n:27, low:"0b0001"` is 433.
 With `low`, a pseudorandom number or a pattern is the high part of a number
-whose low bits are fixed. The text of `n` and the text of `low` are at most
-131072 bytes each.
+whose low bits are fixed. A number of 2^24 bits is 4 MiB of hexadecimal
+digits, which fit in a request of the default size, or a short notation
+such as `0b1^16777216`.
 
 The output of an action is its result alone, as the output of a calculator:
 
@@ -2742,10 +2744,16 @@ calls of other clients run between the slices. The sequence of a number of
 10000 random bits is about 24000 steps, and `sums` computes them in 0.2
 seconds. One step of a number of 65536 bits is computed in 0.1 milliseconds
 for `sums` and `table`, and in up to 0.5 milliseconds with the output of the
-other actions. A call fails with a text that contains the step:
+other actions. The time of a step grows with the length of the number: a
+step of `sums` is 1.8 milliseconds for a number of 2^20 bits and 33 for
+2^24 bits, and no slice ends inside a step. The steps before `first` have
+no output and are faster: 0.015 milliseconds for 2^20 bits. The numbers of
+a call are in memory that grows with them, 2 MiB for each of its five
+numbers at 2^24 bits. A call fails with a text that contains the step:
 
-- at a number of more than 131072 bits. The sequence of the number of 65536
-  1 bits grows to 103872 bits.
+- at a number that is over 131072 bits and over twice as long as the
+  number of the call. The sequence of the number of k 1 bits grows to
+  about 1.585 k bits.
 - when the output is over 16 MiB. `first` and `steps` select a part of the
   sequence. For `cylinders` and `levels`, the text contains the line, and
   `first` and `count` select a part of the lines.
