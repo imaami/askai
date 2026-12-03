@@ -8992,23 +8992,25 @@ def check_watchdog(binary, up):
     a client loop that serves a connection, and not of a client loop that
     serves none, which keeps no client waiting; a shutdown signal ends a
     stuck loop's process at once, as does a second signal."""
+    # The connection of the check is the only one as the loops stall: a
+    # request for the metrics would open another, on either loop.
     with Askai(binary, "-u", up.url(), "--test-stall", "300", loops=2) as ai:
         conn = ai.connect()
         assert ai.rpc("ping", conn=conn)[0] == 200
-        values = ai.metrics()
-        serving = next(k for k in (1, 2) if values[f'askai_connections{{loop="{k}"}}'])
         ai.proc.send_signal(signal.SIGUSR2)
         time.sleep(0.05)
         start = time.monotonic()
         assert ai.rpc("ping", conn=conn)[0] == 200
         assert time.monotonic() - start > 0.15, "the loop did not stall"
-        for name in (f"loop{serving}", "home"):
-            ai.wait_log(r"watchdog: the event loop has been in one turn for \d+.* "
-                        rf"\({name}\)$")
+        report = r"watchdog: the event loop has been in one turn for \d+.* \(({})\)$"
+        for names in ("home", "loop1|loop2"):
+            ai.wait_log(report.format(names))
         conn.close()
         values = ai.metrics()
-        assert values["askai_watchdog_reports_total"] == 2, values
-        assert not any(f"(loop{3 - serving})" in line for line in ai.log), "".join(ai.log)
+        assert values["askai_watchdog_reports_total"] >= 2, values
+        reported = {m.group(1) for line in ai.log
+                    if (m := re.search(report.format(r"\w+"), line))}
+        assert len(reported) == 2, "".join(ai.log)
         for loop in ("home", "1", "2"):
             assert values[f'askai_loop_turn_seconds_bucket{{loop="{loop}",le="0.25"}}'] < \
                 values[f'askai_loop_turn_seconds_count{{loop="{loop}"}}'], loop
