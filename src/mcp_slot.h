@@ -67,7 +67,7 @@ struct mcp_slot {
 	                                  instance_table_get(), and
 	                                  mcp_slot_drop() clears it with
 	                                  instance_table_put(). */
-	struct span          lent;     /* the output text if own holds it, such
+	struct cstr_view     lent;     /* the output text if own holds it, such
 	                                  as the page text of a man call */
 	struct web_wait     *web;      /* the last HTTP request of the call, in
 	                                  progress or answered, until the next
@@ -137,14 +137,12 @@ mcp_slot_live (struct mcp_slot const *slot,
  *  output it gives, if any; else what it lends, if anything; else what it
  *  read or built.
  */
-static inline struct span
+static inline struct cstr_view
 mcp_slot_output (struct mcp_slot const *slot)
 {
 	while (slot->of)
 		slot = slot->of;
-	return slot->lent.ptr ? slot->lent
-	     : span((unsigned char *)(uintptr_t)dstr_get(&slot->answer),
-	            dstr_len(&slot->answer));
+	return slot->lent.data ? slot->lent : cstr_view_dstr(&slot->answer);
 }
 
 /** Returns an empty slot of the request @p req for a call in the role

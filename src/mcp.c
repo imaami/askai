@@ -1450,7 +1450,7 @@ mcp_slot_release (struct mcp_slot *slot)
 	slot->own = nullptr;
 	web_wait_leave(&slot->web);
 	instance_table_put(&slot->req->mcp->instances, &slot->inst);
-	slot->lent = span(nullptr, 0);
+	slot->lent = (struct cstr_view){};
 	seen_read_destroy(&slot->read);
 	slot->shows = nullptr;
 	loop_unready(&slot->step);
@@ -2093,10 +2093,11 @@ mcp_slot_result (struct mcp_slot  *slot,
 /* The request's output: a streamed answer's text, in the job's result while
  * the request holds the job, else its own call's.
  */
-static struct span
+static struct cstr_view
 mcp_req_output (struct mcp_req const *req)
 {
-	return req->job ? buf_peek(&req->job->result) : mcp_slot_output(&req->self);
+	return req->job ? cstr_view_span(buf_peek(&req->job->result))
+	                : mcp_slot_output(&req->self);
 }
 
 /* Escape as much of the output into the reply as the step has the share
@@ -2107,11 +2108,11 @@ static void
 mcp_req_reply (struct mcp_req *req)
 {
 	struct loop *loop = req->mcp->loop;
-	struct span text = mcp_req_output(req);
+	struct cstr_view const text = mcp_req_output(req);
 	size_t len = text.len - req->off;
 	size_t room = loop_room(loop, LOOP_ESCAPE);
 	size_t n = len < room ? len : room;
-	int e = mcp_req_put(req, &ESC(text.ptr + req->off, n), 1);
+	int e = mcp_req_put(req, &ESC(text.data + req->off, n), 1);
 	loop_work(loop, LOOP_ESCAPE, n);
 	req->off += n;
 	if (e) {
@@ -2143,7 +2144,7 @@ mcp_slot_respond (struct mcp_slot *slot,
 		return;
 	}
 	struct mcp_req *req = slot->req;
-	struct span text = mcp_req_output(req);
+	struct cstr_view const text = mcp_req_output(req);
 	loop_timer_stop(req->mcp->loop, &req->timer);
 	size_t off = req->lent ? 0 : slot->window.at;
 	if (off > text.len) {
@@ -2153,9 +2154,9 @@ mcp_slot_respond (struct mcp_slot *slot,
 		                                       "%zu bytes.", text.len), TOOL_FAILED);
 		return;
 	}
-	mcp_req_log_call(req, failed ? "failed" : "answered", cstr_view_span(text), failed);
+	mcp_req_log_call(req, failed ? "failed" : "answered", text, failed);
 	req->phase = PHASE_REPLY;
-	req->off = util_char_start((char const *)text.ptr, text.len, off);
+	req->off = util_char_start(text.data, text.len, off);
 	int e = mcp_req_tool_open(req, req->agenda ? cstr_view_dstr(&req->agenda->said)
 	                                           : cstr_view(nullptr));
 	if (e) {
@@ -3471,7 +3472,7 @@ mcp_slot_told (struct mcp_slot  *slot,
 	mcp_slot_wake(slot);
 	/* The output is the text whole, not lent, nor from an offset. */
 	slot->window.at = 0;
-	slot->lent = span(nullptr, 0);
+	slot->lent = (struct cstr_view){};
 	mcp_slot_result(slot, cstr_view_n(text.data, len), end);
 }
 
@@ -3659,7 +3660,7 @@ mcp_slot_source (struct mcp_slot          *slot,
 	if (slot->role == ROLE_OWN || !(req->lent & req->mcp->st->lending.of[KIND_FINDINGS]) ||
 	    (src->lines.first == src->lines.last && src->output.len > mcp_slot_window_max(slot)))
 		return 0;
-	slot->read = seen_read_create(src, cstr_view_span(mcp_slot_output(slot)), &e);
+	slot->read = seen_read_create(src, mcp_slot_output(slot), &e);
 	if (slot->read)
 		loop_work(req->mcp->loop, LOOP_COPY, src->output.len);
 	return e;
@@ -5719,26 +5720,26 @@ mcp_req_calls_next (struct mcp_req *req)
  * that offset starts at that offset.
  */
 static void
-mcp_slot_window (struct mcp_slot *slot,
-                 struct span      out)
+mcp_slot_window (struct mcp_slot  *slot,
+                 struct cstr_view  out)
 {
 	static_assert(WINDOW_MIN > 3, "cap - 3 does not wrap around");
-	size_t skip = util_char_start((char const *)out.ptr, out.len,
+	size_t skip = util_char_start(out.data, out.len,
 	                              slot->window.at < out.len ? slot->window.at : out.len);
 	size_t cap = mcp_req_lend_max(slot->req);
 	if (skip < out.len) {
 		size_t const back = skip < (cap - 3) / 4 ? skip : (cap - 3) / 4;
-		unsigned char const *nl = memrchr(out.ptr + skip - back, '\n', back);
-		skip = nl ? (size_t)(nl - out.ptr) + 1 : back == skip ? 0 : skip;
+		char const *nl = memrchr(out.data + skip - back, '\n', back);
+		skip = nl ? (size_t)(nl - out.data) + 1 : back == skip ? 0 : skip;
 	}
 	size_t len = out.len - skip;
 	size_t window = len;
 	if (len > cap) {
-		window = util_clip((char const *)out.ptr + skip, len, cap);
+		window = util_clip(out.data + skip, len, cap);
 		size_t from = window - window / 4;
-		unsigned char const *nl = memrchr(out.ptr + skip + from, '\n', window - from);
+		char const *nl = memrchr(out.data + skip + from, '\n', window - from);
 		if (nl)
-			window = (size_t)(nl - out.ptr - skip) + 1;
+			window = (size_t)(nl - out.data - skip) + 1;
 	}
 	slot->window = extent(skip, window);
 }
@@ -5811,7 +5812,7 @@ mcp_slot_done (struct mcp_slot *slot)
 	}
 	struct mcp_req *req = slot->req;
 	struct registry_tool const *tool = mcp_slot_tool(slot);
-	struct span out = mcp_slot_output(slot);
+	struct cstr_view const out = mcp_slot_output(slot);
 	bool job = slot->role == ROLE_JOB;
 	bool const failed = flag_how(slot->flags) == FLAG_FAILED;
 	if (log_threshold >= LOG_VERBOSE && slot->tool != TOOL_MAX) {
@@ -5823,7 +5824,7 @@ mcp_slot_done (struct mcp_slot *slot)
 		                                             : mcp_req_no_args(req));
 		char text[QUOTED(ERROR_LOG)] = "";
 		if (failed && out.len)
-			mcp_quote(text, sizeof text, cstr_view_span(out), ERROR_LOG);
+			mcp_quote(text, sizeof text, out, ERROR_LOG);
 		LOG(LOG_VERBOSE, TURN_FMT "%s %s %s after %.1f s (%zu byte%s); arguments %s%s%s",
 		    TURN_ARGS(req), label[slot->role], tool->name.data,
 		    failed ? "failed" : "answered", mcp_elapsed(slot->start), out.len,
@@ -5874,7 +5875,7 @@ mcp_slot_done (struct mcp_slot *slot)
 			"attached", json_object_new_string_len(files.len ? (char const *)files.ptr : "",
 			                                       (int)files.len),
 			"note", jb_string(util_text_view(&slot->note)),
-			"text", json_object_new_string_len(out.len ? (char const *)out.ptr + base : "",
+			"text", json_object_new_string_len(out.len ? out.data + base : "",
 			                                   (int)(slot->window.at + slot->window.len - base)),
 			nullptr);
 		if (lines)
@@ -5995,12 +5996,11 @@ mcp_req_result_write (struct mcp_req *req)
 	struct job_call h = {};
 	struct ai_call c = job_call_parts(&h, buf_peek(&req->calls[req->part]).ptr);
 	struct mcp_slot *slot = &req->slots[req->part];
-	struct span const out = mcp_slot_output(slot);
+	struct cstr_view const out = mcp_slot_output(slot);
 	struct cstr_view const told = req->agenda ? cstr_view_dstr(&req->agenda->told)
 	                                          : cstr_view(nullptr);
 	struct cstr_view const parts[SEEN_PARTS] = {
-		cstr_view_n(out.len ? (char const *)out.ptr + slot->window.at : nullptr,
-		            slot->window.len),
+		cstr_view_n(out.len ? out.data + slot->window.at : nullptr, slot->window.len),
 		util_text_view(&slot->note),
 		told.len ? CSTR_VIEW("\n\n") : cstr_view(nullptr),
 		told,
@@ -6029,7 +6029,7 @@ mcp_req_result_write (struct mcp_req *req)
 		loop_work(req->mcp->loop, LOOP_COPY, slot->window.at + slot->window.len);
 		struct seen_result const result = seen_result(
 			.parts        = parts,
-			.out          = cstr_view_span(out),
+			.out          = out,
 			.read         = (slot->of ? slot->of : slot)->read,
 			.stamp.output = slot->bytes,
 			.stamp.number = mcp_slot_call(slot),

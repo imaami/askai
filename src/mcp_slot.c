@@ -103,7 +103,7 @@ void
 mcp_slot_lend (struct mcp_slot  *slot,
                struct cstr_view  text)
 {
-	slot->lent = span((unsigned char *)(uintptr_t)text.data, text.len);
+	slot->lent = text;
 }
 
 /* Returns the record input and output of the call in @p slot, which it
@@ -368,7 +368,7 @@ mcp_slot_staged (struct mcp_slot const *slot,
 	if (g->failed == g->n && !flag_how(end->flags))
 		return EINPROGRESS;
 	*stage = k;
-	*output = cstr_view_span(mcp_slot_output(end));
+	*output = mcp_slot_output(end);
 	return g->failed < g->n ? EIO : 0;
 }
 
@@ -427,10 +427,10 @@ mcp_slot_stage_end (struct mcp_slot *slot)
 	/* The text output of a stage that writes a pipe is records of its
 	 * lines, the end of the input of the next stage. */
 	if (!e && stage->out) {
-		e = mcp_slot_stage_split(stage->out, cstr_view_span(mcp_slot_output(slot)));
+		e = mcp_slot_stage_split(stage->out, mcp_slot_output(slot));
 		if (e) {
 			dstr_clear(&slot->answer);
-			slot->lent = span(nullptr, 0);
+			slot->lent = (struct cstr_view){};
 			mcp_slot_end(slot, FLAG_FAILED);
 			(void)cstr_view_store(e == EFBIG ? CSTR_VIEW("The output would be over 16 MiB.")
 			                                 : CSTR_VIEW("Out of memory."), &slot->answer);
