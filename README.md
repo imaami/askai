@@ -1643,7 +1643,8 @@ calls never passes through the model:
 
 A pipe carries records, not text (`src/pipe.h`). A record is a row of
 fields, and a field is a number of any size, in 64-bit limbs, or a text,
-with how it prints. A tool writes its results as records
+with how it prints: the base of a number, from 2 to 36, and whether it
+prints after `0b`, `0` or `0x`. A tool writes its results as records
 (`mcp_slot_emit()` of `src/mcp.h`), and the next call reads them where they
 lie in the buffer of the pipe (`mcp_slot_records()`), so a number goes from
 `debruijn` to `bfft` as its limbs, never as digits. Text is made only where
@@ -1656,9 +1657,10 @@ it is needed:
   for each run of bytes that are no space or tab. A tool reads the number
   of such a field when it needs it.
 - A tool that writes text, such as `collatz` for `rows`, gives the records
-  of its lines when it ends. `collatz` writes records for `number`,
-  `table`, `groups`, `chains` and `sweep`, so its numbers pass as numbers:
-  `number` with `steps` gives the numbers of a sequence to the next call.
+  of its lines when it ends. `collatz` writes records for `number` in
+  every base, and for `table`, `groups`, `chains` and `sweep`, so its
+  numbers pass as numbers: `number` with `steps` gives the numbers of a
+  sequence to the next call.
 
 A pipe holds 64 KiB of records. A call that has filled its pipe waits
 until the next call has taken half of it, and a call that has taken every

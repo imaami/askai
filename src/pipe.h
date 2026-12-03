@@ -3,10 +3,11 @@
  * Pipes of records between the calls of a pipeline (src/pipeline.h), and
  * records as text. A record is a row of fields. A field is a whole number
  * of any size, in limbs, or a text, and it says how the record prints it:
- * a number in decimal, or in hexadecimal or binary at the width of so many
- * bits, and the byte after the field. A call that reads a
- * record of a pipe gets views of its fields in the buffer of the pipe, so
- * nothing is copied or converted between the calls of a pipeline.
+ * a number in its base, after the prefix of the base or without it, at the
+ * width of so many bits in a base that is a power of two, and the byte
+ * after the field. A call that reads a record of a pipe gets views of its
+ * fields in the buffer of the pipe, so nothing is copied or converted
+ * between the calls of a pipeline.
  *
  * Text is made only where it is needed. A record prints as a line of text
  * for the output of a call (pipe_print()). A line of text splits into a
@@ -32,15 +33,14 @@
 
 struct dstr;
 
-/** How a field prints. */
-enum pipe_form : uint8_t {
-	PIPE_TEXT,  /**< a text, as it is */
-	PIPE_DEC,   /**< a number in decimal */
-	PIPE_HEX,   /**< a number in hexadecimal, without a prefix */
-	PIPE_0X,    /**< a number in hexadecimal after 0x */
-	PIPE_0B,    /**< a number in binary after 0b */
-	PIPE_FORMS
-};
+/** The bit of the base of a number field that prints the number after
+ *  the prefix of its base, as numeral_read() reads it: 0b in the base 2,
+ *  0 in the base 8 and 0x in the base 16.
+ */
+enum : uint16_t { PIPE_PREFIX = 1U << 8 };
+
+/** The bases that have a prefix, a bit for each. */
+enum : uint64_t { PIPE_PREFIXED = UINT64_C(1) << 2 | UINT64_C(1) << 8 | UINT64_C(1) << 16 };
 
 /** A field of a record, or a view of one. */
 struct pipe_field {
@@ -49,26 +49,29 @@ struct pipe_field {
 		char const     *text;   /**< a text: its bytes */
 	};
 	size_t   len;    /**< the limbs of a number, or the bytes of a text */
-	uint32_t width;  /**< the bits whose digits a number in hexadecimal or
-	                      binary prints at least, with zeros before its own;
-	                      0 for its own digits alone */
-	uint16_t form;   /**< enum pipe_form */
+	uint32_t width;  /**< the bits whose digits a number in a base that is a
+	                      power of two prints at least, with zeros before its
+	                      own; 0 for its own digits alone */
+	uint16_t base;   /**< 0 for a text, else the base of the number, from 2
+	                      to NUMERAL_BASE_MAX, with PIPE_PREFIX if it prints
+	                      after its prefix */
 	uint16_t sep;    /**< the byte that prints after the field: ' ', '\t'
 	                      or '.', or 0 after the last field of a record */
 };
 
 /** Returns a field of the number of @p len limbs at @p limbs, which prints
- *  in the form @p form at the width of @p width bits, then @p sep.
+ *  in the base @p base, with PIPE_PREFIX after its prefix, at the width of
+ *  @p width bits, then @p sep.
  */
 static const_inline struct pipe_field
 pipe_number (uint64_t const *limbs,
              size_t          len,
-             uint16_t        form,
+             uint16_t        base,
              uint32_t        width,
              uint16_t        sep)
 {
 	return (struct pipe_field){
-		.limbs = limbs, .len = len, .width = width, .form = form, .sep = sep
+		.limbs = limbs, .len = len, .width = width, .base = base, .sep = sep
 	};
 }
 
@@ -77,7 +80,7 @@ static const_inline struct pipe_field
 pipe_text (struct cstr_view text,
            uint16_t         sep)
 {
-	return (struct pipe_field){ .text = text.data, .len = text.len, .form = PIPE_TEXT, .sep = sep };
+	return (struct pipe_field){ .text = text.data, .len = text.len, .sep = sep };
 }
 
 /** Stores the field @p field as a number in the @p max limbs at @p n, and
@@ -94,7 +97,7 @@ pipe_field_number (struct pipe_field const *field,
                    size_t                  *len,
                    size_t                   bits)
 {
-	if (field->form == PIPE_TEXT)
+	if (!field->base)
 		return numeral_read(n, max, len, cstr_view_n(field->text, field->len), 0, bits);
 	size_t used = field->len;
 	while (used && !field->limbs[used - 1])
@@ -133,7 +136,8 @@ struct pipe {
  * Appends a record of the @p n fields at @p fields to @p p, from 1 to
  * UINT16_MAX fields, each of less than 4 GiB. A write may take @p p past
  * PIPE_LIMIT words, and the writer then yields (pipe_full()). Returns 0,
- * EINVAL for a field of another form or of another separator, EFBIG if
+ * EINVAL for a field of another base or separator, or with a prefix or a
+ * width that its base does not have, EFBIG if
  * @p p would hold more than PIPE_MAX words, or ENOMEM. After an error,
  * @p p is unchanged.
  */

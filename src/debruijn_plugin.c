@@ -272,16 +272,17 @@ debruijn_plugin_text (struct debruijn_wide const *n,
 }
 
 /* Returns the field of the sequence @p seq of the order @p order, from 2 to
- * 8, at the width of the order, in the form @p form, then @p sep.
+ * 8, in hexadecimal at the width of the order: after 0x if @p prefix is
+ * PIPE_PREFIX, without a prefix if it is 0. @p sep prints after it.
  */
 static struct pipe_field
 debruijn_plugin_seq (struct debruijn_wide const *seq,
                      unsigned                    order,
-                     uint16_t                    form,
+                     uint16_t                    prefix,
                      uint16_t                    sep)
 {
-	return pipe_number(seq->limb, order > 6U ? (size_t)1 << (order - 6U) : 1, form, 1U << order,
-	                   sep);
+	return pipe_number(seq->limb, order > 6U ? (size_t)1 << (order - 6U) : 1, 16 | prefix,
+	                   1U << order, sep);
 }
 
 /* Ends the call of @p slot after its output, with the error @p e of a
@@ -536,7 +537,7 @@ debruijn_plugin_expand (struct mcp_slot            *slot,
 	struct debruijn_wide child;
 	if (debruijn_plugin_child(&child, seq, order, mask))
 		return EINVAL;
-	struct pipe_field const field = debruijn_plugin_seq(&child, order + 1U, PIPE_0X, 0);
+	struct pipe_field const field = debruijn_plugin_seq(&child, order + 1U, PIPE_PREFIX, 0);
 	return mcp_slot_emit(slot, &field, 1);
 }
 
@@ -553,8 +554,8 @@ debruijn_plugin_collapse (struct mcp_slot            *slot,
 	if (debruijn_plugin_parent(&parent, &mask, seq, order))
 		return EINVAL;
 	struct pipe_field const fields[] = {
-		debruijn_plugin_seq(&parent, order - 1U, PIPE_0X, ' '),
-		pipe_number(&mask, 1, PIPE_DEC, 0, 0),
+		debruijn_plugin_seq(&parent, order - 1U, PIPE_PREFIX, ' '),
+		pipe_number(&mask, 1, 10, 0, 0),
 	};
 	return mcp_slot_emit(slot, fields, array_size(fields));
 }
@@ -574,7 +575,7 @@ debruijn_plugin_rank (struct mcp_slot            *slot,
 	if (e)
 		return e;
 	rank.limb[0] += narrow;
-	struct pipe_field const field = pipe_number(rank.limb, DEBRUIJN_WIDE_LIMBS, PIPE_DEC, 0, 0);
+	struct pipe_field const field = pipe_number(rank.limb, DEBRUIJN_WIDE_LIMBS, 10, 0, 0);
 	return mcp_slot_emit(slot, &field, 1);
 }
 
@@ -615,7 +616,7 @@ debruijn_plugin_path (struct mcp_slot            *slot,
 	struct pipe_field fields[DEBRUIJN_PLUGIN_DEPTH];
 	size_t n = 0;
 	for (unsigned i = DEBRUIJN_MIN_ORDER + 1; i <= order; ++i)
-		fields[n++] = debruijn_plugin_seq(&seqs[i - DEBRUIJN_MIN_ORDER], i, PIPE_HEX,
+		fields[n++] = debruijn_plugin_seq(&seqs[i - DEBRUIJN_MIN_ORDER], i, 0,
 		                                  i < order ? '.' : 0);
 	return mcp_slot_emit(slot, fields, n);
 }
@@ -638,7 +639,7 @@ debruijn_plugin_locate (struct debruijn_wide const *seq,
 		return e;
 	*n = order - DEBRUIJN_MIN_ORDER;
 	for (size_t i = 0; i < *n; ++i)
-		fields[i] = pipe_number(&masks[i], 1, PIPE_DEC, 0, i + 1 < *n ? '.' : 0);
+		fields[i] = pipe_number(&masks[i], 1, 10, 0, i + 1 < *n ? '.' : 0);
 	return 0;
 }
 
@@ -670,7 +671,7 @@ debruijn_plugin_row (struct debruijn_wide const *seq,
 	int const e = debruijn_plugin_locate(seq, order, masks, fields + 1, &n);
 	if (e)
 		return e;
-	fields[0] = debruijn_plugin_seq(seq, order, PIPE_0X, n ? ' ' : 0);
+	fields[0] = debruijn_plugin_seq(seq, order, PIPE_PREFIX, n ? ' ' : 0);
 	return mcp_slot_emit(arg, fields, 1 + n);
 }
 
@@ -714,7 +715,7 @@ debruijn_plugin_children (struct mcp_slot            *slot,
 		struct debruijn_wide child = {};
 		e = narrow ? debruijn_generate(&child.limb[0], &seed, (unsigned)mask)
 		           : debruijn_wide_generate(&child, &wide, mask);
-		struct pipe_field const field = debruijn_plugin_seq(&child, order + 1U, PIPE_0X, 0);
+		struct pipe_field const field = debruijn_plugin_seq(&child, order + 1U, PIPE_PREFIX, 0);
 		if (!e)
 			e = mcp_slot_emit(slot, &field, 1);
 	}
@@ -744,7 +745,7 @@ debruijn_plugin_windows_ (struct mcp_slot            *slot,
 	int e = 0;
 	for (unsigned index = 0; !e && index < bits; ++index) {
 		uint64_t const value = debruijn_wide_window(&copy, order, index);
-		struct pipe_field const field = pipe_number(&value, 1, PIPE_DEC, 0, 0);
+		struct pipe_field const field = pipe_number(&value, 1, 10, 0, 0);
 		e = mcp_slot_emit(slot, &field, 1);
 	}
 	return e;
@@ -803,7 +804,7 @@ debruijn_plugin_cycles_ (struct mcp_slot            *slot,
 			 * already: it is the index where the cycle started. */
 			more = debruijn_wide_test(left.limb, next);
 			indexes[n] = index;
-			fields[n] = pipe_number(&indexes[n], 1, PIPE_DEC, 0, more ? ' ' : 0);
+			fields[n] = pipe_number(&indexes[n], 1, 10, 0, more ? ' ' : 0);
 			++n;
 			index = next;
 		} while (more);
@@ -1362,7 +1363,7 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 		/* rank prints the argument rank and reads no sequence. */
 		if (action == DEBRUIJN_PLUGIN_RANK) {
 			struct pipe_field const field = pipe_number(rank.limb, DEBRUIJN_WIDE_LIMBS,
-			                                            PIPE_DEC, 0, 0);
+			                                            10, 0, 0);
 			debruijn_plugin_end(slot, mcp_slot_emit(slot, &field, 1));
 			return;
 		}

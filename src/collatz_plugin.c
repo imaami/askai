@@ -148,9 +148,6 @@ enum {
 	 * passes the leaves before it one by one, a thousand million of
 	 * them in about 20 seconds */
 	COLLATZ_PLUGIN_PASSED  = 1000000000,
-	/* the largest base of the output of number, with the digits 0 to 9
-	 * and a to z */
-	COLLATZ_PLUGIN_BASE    = 36,
 	/* nanoseconds of a slice in step(): TASK_SLICE_NS of src/task.h */
 	COLLATZ_PLUGIN_SLICE   = 250000,
 	/* nanoseconds of the slice in start(), which runs in the step of the
@@ -171,7 +168,7 @@ static_assert(COLLATZ_WORD_STEPS == 2048 && COLLATZ_WORD_BITS == 4096,
 static_assert(((2 * (uint64_t)COLLATZ_PLUGIN_BITS + 1) * 100 / 33 + 1)
               * 5 / 4 + 3 <= COLLATZ_TAPE_BITS
               && COLLATZ_PLUGIN_LONGEST <= 2 * COLLATZ_PLUGIN_BITS
-              && COLLATZ_PLUGIN_SPACING == 65536 && COLLATZ_PLUGIN_BASE == 36
+              && COLLATZ_PLUGIN_SPACING == 65536 && NUMERAL_BASE_MAX == 36
               && COLLATZ_PLUGIN_RANGE == 1000000000,
               "the cap of the tame start of a tape, and the texts");
 
@@ -627,7 +624,7 @@ struct collatz_plugin_call {
 	struct loop                *loop;
 	/* Two rows of width + 1 bytes for rows and images, else nullptr. */
 	char                       *rows;
-	/* The digits that collatz_plugin_call_radix() writes, in room for
+	/* The digits that collatz_plugin_call_decimal() writes, in room for
 	 * digits_room bytes, which grows to the longest number, or nullptr. */
 	unsigned char              *digits;
 	size_t                      digits_room;
@@ -1209,11 +1206,11 @@ collatz_plugin_call_groups (struct collatz_plugin_call *c)
 			g->gap ? collatz_plugin_names[g->event]
 			       : CSTR_VIEW("-");
 		struct pipe_field const fields[] = {
-			pipe_number(&c->at.t, 1, PIPE_DEC, 0, '\t'),
-			pipe_number(&pos, 1, PIPE_DEC, 0, '\t'),
-			pipe_number(&g->len, 1, PIPE_DEC, 0, '\t'),
+			pipe_number(&c->at.t, 1, 10, 0, '\t'),
+			pipe_number(&pos, 1, 10, 0, '\t'),
+			pipe_number(&g->len, 1, 10, 0, '\t'),
 			pipe_text(mark, '\t'),
-			pipe_number(&g->gap, 1, PIPE_DEC, 0, '\t'),
+			pipe_number(&g->gap, 1, 10, 0, '\t'),
 			pipe_text(event, 0),
 		};
 
@@ -1245,7 +1242,7 @@ collatz_plugin_call_table (struct collatz_plugin_call *c,
 	       sizeof c->s.tally);
 	for (; n < sizeof c->columns
 	       && c->columns[n] != COLLATZ_PLUGIN_COLUMN_NONE; ++n)
-		fields[n] = pipe_number(&value[c->columns[n]], 1, PIPE_DEC, 0,
+		fields[n] = pipe_number(&value[c->columns[n]], 1, 10, 0,
 		                        '\t');
 	collatz_plugin_call_emit(c, fields, n);
 }
@@ -1420,33 +1417,18 @@ collatz_plugin_call_leaves (struct collatz_plugin_call *c)
 	return 0;
 }
 
-/* Appends the @p limbs limbs at @p n to the output of @p c in the base
- * @p base, from 2 to COLLATZ_PLUGIN_BASE, with the digits 0 to 9 and a to
- * z: after 0b in the base 2, after 0 in the base 8 and after 0x in the base
- * 16, as in the notation of n. The limbs are changed if the base is not a
- * power of 2 (mpn_get_str()). The digits are written in c->digits, which
- * the call keeps for the next number. If memory for them runs out,
+/* Appends the @p limbs limbs at @p n to the output of @p c in decimal. The
+ * limbs are changed (mpn_get_str()). The digits are written in c->digits,
+ * which the call keeps for the next number. If memory for them runs out,
  * c->out.e is ENOMEM, and no byte is appended from then on.
  */
 static void
-collatz_plugin_call_radix (struct collatz_plugin_call *c,
-                           mp_ptr                      n,
-                           mp_size_t                   limbs,
-                           uint32_t                    base)
+collatz_plugin_call_decimal (struct collatz_plugin_call *c,
+                             mp_ptr                      n,
+                             mp_size_t                   limbs)
 {
-	static char const digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-	static struct cstr_view const notes[] = {
-		[2]  = CSTR_VIEW_INIT("0b"),
-		[8]  = CSTR_VIEW_INIT("0"),
-		[16] = CSTR_VIEW_INIT("0x"),
-	};
-	static_assert(sizeof digits == COLLATZ_PLUGIN_BASE + 1,
-	              "a digit for each value");
-
 	while (limbs && !n[limbs - 1])
 		--limbs;
-	if (base < array_size(notes))
-		collatz_plugin_call_put(c, notes[base].data, notes[base].len);
 	if (!limbs) {
 		collatz_plugin_call_put(c, "0", 1);
 		return;
@@ -1454,7 +1436,7 @@ collatz_plugin_call_radix (struct collatz_plugin_call *c,
 
 	/* mpn_get_str() writes the value of each digit, with zeros before
 	 * the first one, into room for the digits and one byte more. */
-	size_t const room = mpn_sizeinbase(n, limbs, (int)base) + 1;
+	size_t const room = mpn_sizeinbase(n, limbs, 10) + 1;
 
 	if (c->out.e)
 		return;
@@ -1470,13 +1452,13 @@ collatz_plugin_call_radix (struct collatz_plugin_call *c,
 	}
 
 	unsigned char *const text = c->digits;
-	size_t const len = mpn_get_str(text, (int)base, n, limbs);
+	size_t const len = mpn_get_str(text, 10, n, limbs);
 	size_t skip = 0;
 
 	while (skip < len - 1 && !text[skip])
 		++skip;
 	for (size_t i = skip; i < len; ++i)
-		text[i] = (unsigned char)digits[text[i]];
+		text[i] = (unsigned char)('0' + text[i]);
 	collatz_plugin_call_put(c, (char const *)text + skip, len - skip);
 }
 
@@ -1513,14 +1495,14 @@ collatz_plugin_call_level (struct collatz_plugin_call *c)
 	 * they are the copies that the divisions and the multiplications
 	 * change. */
 	mpn_copyi(c->n, l->count, l->width);
-	collatz_plugin_call_radix(c, c->n, l->width, 10);
+	collatz_plugin_call_decimal(c, c->n, l->width);
 	if (!l->share[0]) {
 		collatz_plugin_call_put(c, "\t0\t0\n", 5);
 		return;
 	}
 	collatz_plugin_call_put(c, "\t", 1);
 	mpn_copyi(c->n, l->share, l->width);
-	collatz_plugin_call_radix(c, c->n, l->width, 10);
+	collatz_plugin_call_decimal(c, c->n, l->width);
 	collatz_plugin_call_put(c, "/2^", 3);
 
 	/* The share is under 1, so N 10^11 / 2^E is under 10^11, and the
@@ -1864,10 +1846,10 @@ collatz_plugin_call_record (struct collatz_plugin_call *c)
 		return;
 
 	struct pipe_field const fields[] = {
-		pipe_number(c->copy, (size_t)c->from.limbs, PIPE_DEC, 0, '\t'),
-		peak ? pipe_number(c->top, (size_t)scan->top_limbs, PIPE_DEC,
+		pipe_number(c->copy, (size_t)c->from.limbs, 10, 0, '\t'),
+		peak ? pipe_number(c->top, (size_t)scan->top_limbs, 10,
 		                   0, 0)
-		     : pipe_number(&scan->best, 1, PIPE_DEC, 0, 0),
+		     : pipe_number(&scan->best, 1, 10, 0, 0),
 	};
 
 	collatz_plugin_call_emit(c, fields, array_size(fields));
@@ -2020,8 +2002,8 @@ collatz_plugin_call_chained (struct collatz_plugin_call *c)
 		struct pipe_field const fields[] = {
 			pipe_text(where, '\t'),
 			pipe_text(mark, '\t'),
-			pipe_number(&len, 1, PIPE_DEC, 0, '\t'),
-			pipe_number(&c->chains[len][kind], 1, PIPE_DEC, 0, 0),
+			pipe_number(&len, 1, 10, 0, '\t'),
+			pipe_number(&c->chains[len][kind], 1, 10, 0, 0),
 		};
 
 		collatz_plugin_call_emit(c, fields, array_size(fields));
@@ -2033,30 +2015,18 @@ collatz_plugin_call_chained (struct collatz_plugin_call *c)
 	return true;
 }
 
-/* Appends the number of @p c to the output of @p c in the base of the
- * call: a record of a number in the base 2, 10 or 16, and else the digits
- * of collatz_plugin_call_radix(), from a copy in c->m, as the number goes
- * on to the next step.
+/* Appends the number of @p c to the output of @p c as a record of a number
+ * in the base of the call, after 0b, 0 or 0x in the base 2, 8 or 16, as in
+ * the notation of n.
  */
 static void
 collatz_plugin_call_number (struct collatz_plugin_call *c)
 {
-	static uint8_t const forms[] = {
-		[2] = PIPE_0B, [10] = PIPE_DEC, [16] = PIPE_0X,
-	};
-	uint8_t const form = c->base < sizeof forms ? forms[c->base]
-	                                            : PIPE_TEXT;
+	uint16_t const prefix = PIPE_PREFIXED >> c->base & 1 ? PIPE_PREFIX : 0;
+	struct pipe_field const f =
+		pipe_number(c->n, (size_t)c->at.limbs, (uint16_t)(c->base | prefix), 0, 0);
 
-	if (form != PIPE_TEXT) {
-		struct pipe_field const f =
-			pipe_number(c->n, (size_t)c->at.limbs, form, 0, 0);
-
-		collatz_plugin_call_emit(c, &f, 1);
-		return;
-	}
-	mpn_copyi(c->m, c->n, c->at.limbs);
-	collatz_plugin_call_radix(c, c->m, c->at.limbs, c->base);
-	collatz_plugin_call_put(c, "\n", 1);
+	collatz_plugin_call_emit(c, &f, 1);
 }
 
 /* The phase numbers, for number: appends the number of @p c, and
@@ -2887,7 +2857,7 @@ collatz_plugin_start (struct mcp_slot    *slot,
 
 	uint64_t const base =
 		seen & A(BASE) ? jb_count(of[COLLATZ_PLUGIN_ARG_BASE],
-		                          COLLATZ_PLUGIN_BASE)
+		                          NUMERAL_BASE_MAX)
 		               : 16;
 
 	if (base < 2) {

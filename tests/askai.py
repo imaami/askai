@@ -22563,9 +22563,13 @@ def check_pipeline(binary, up, debruijn, bfft, collatz):
                                  step("bfft", action="enc", bits=4096),
                                  step("bfft", action="dec", bits=4096)]) == \
                 "".join(f"0x{x:01024x}\n" for x in whole)
-            # number in the base 8 is text, whose lines the next call reads
-            # when collatz ends, as the pipe has room: those of 3^0 to 3^1999
-            # are many pipes full. rows are no numbers.
+            # number writes records in every base, which print in the base of
+            # the call and pass as numbers (chadwick#160): those of 3^0 to
+            # 3^1999 in the base 8 are many pipes full. rows are no numbers.
+            for base in (3, 8, 36):
+                assert ok(ai, calls=[step("collatz", action="number", n=27, base=base),
+                                     step("bfft", action="rev", bits=16),
+                                     step("bfft", action="rev", bits=16)]) == "0x001b\n", base
             assert ok(ai, calls=[step("collatz", action="number", n=27, steps=3, base=8),
                                  step("bfft", action="rev", bits=8)]) == "0xd8\n0x94\n0xf8\n"
             assert ok(ai, calls=[step("collatz", action="number", n=1, triple=True,

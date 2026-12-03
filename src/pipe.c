@@ -3,8 +3,9 @@
  * Pipes of records, and records as text (pipe.h). A record is words in
  * the buffer of its pipe: a header with the number of its fields and of
  * its words, then for each field two header words, its length and width,
- * then its form and separator, and its limbs, or its bytes in whole words.
+ * then its base and separator, and its limbs, or its bytes in whole words.
  */
+#include <stdbit.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -16,15 +17,22 @@
 static size_t
 pipe_payload (struct pipe_field const *f)
 {
-	return f->form == PIPE_TEXT ? ((size_t)f->len + 7) / 8 : f->len;
+	return f->base ? f->len : ((size_t)f->len + 7) / 8;
 }
 
-/* Returns true if @p f is a field that a pipe takes. */
+/* Returns true if @p f is a field that a pipe takes: a text, or a number
+ * in a base from 2 to NUMERAL_BASE_MAX, with a prefix only in a base that
+ * has one, and a width only in a base that is a power of two.
+ */
 static bool
 pipe_valid (struct pipe_field const *f)
 {
+	unsigned const base = (unsigned)f->base & ~(unsigned)PIPE_PREFIX;
 	bool const sep = !f->sep || f->sep == ' ' || f->sep == '\t' || f->sep == '.';
-	return sep && f->form < PIPE_FORMS && f->len <= UINT32_MAX;
+	bool const number = base >= 2 && base <= NUMERAL_BASE_MAX &&
+	                    (!(f->base & PIPE_PREFIX) || PIPE_PREFIXED >> base & 1) &&
+	                    (!f->width || !(base & (base - 1)));
+	return sep && (!f->base || number) && f->len <= UINT32_MAX;
 }
 
 /* Makes room for @p need words at the tail of @p p: the words that are
@@ -76,13 +84,13 @@ pipe_append (struct pipe             *p,
 	for (size_t i = 0; i < n; ++i) {
 		struct pipe_field const *const f = &fields[i];
 		*at++ = f->len | (uint64_t)f->width << 32;
-		*at++ = f->form | (uint64_t)f->sep << 16;
+		*at++ = f->base | (uint64_t)f->sep << 16;
 		size_t const words = pipe_payload(f);
 		if (words) {
 			/* The last word of a text is zero beyond its bytes. */
 			at[words - 1] = 0;
-			memcpy(at, f->form == PIPE_TEXT ? (void const *)f->text : f->limbs,
-			       f->form == PIPE_TEXT ? f->len : words * sizeof *at);
+			memcpy(at, f->base ? (void const *)f->limbs : f->text,
+			       f->base ? words * sizeof *at : f->len);
 		}
 		at += words;
 	}
@@ -109,13 +117,13 @@ pipe_take (struct pipe       *p,
 		*f = (struct pipe_field){
 			.len   = (uint32_t)size,
 			.width = (uint32_t)(size >> 32),
-			.form  = (uint16_t)how,
+			.base  = (uint16_t)how,
 			.sep   = (uint16_t)(how >> 16),
 		};
-		if (f->form == PIPE_TEXT)
-			f->text = (char const *)at;
-		else
+		if (f->base)
 			f->limbs = at;
+		else
+			f->text = (char const *)at;
 		at += pipe_payload(f);
 		++*n;
 	}
@@ -187,22 +195,22 @@ pipe_split (struct cstr_view   line,
 	return n;
 }
 
-/* Appends the number of the field @p f to @p out as its form says.
- * Returns 0 or ENOMEM.
+/* Appends the number of the field @p f to @p out in its base, after its
+ * prefix if it has one, with the digits of its width at least. Returns 0
+ * or ENOMEM.
  */
 static int
 pipe_print_number (struct pipe_field const *f,
                    struct dstr             *out)
 {
-	static char const *const prefix[] = { [PIPE_0X] = "0x", [PIPE_0B] = "0b" };
-	static uint8_t const base[] = {
-		[PIPE_DEC] = 10, [PIPE_HEX] = 16, [PIPE_0X] = 16, [PIPE_0B] = 2
-	};
-	if (prefix[f->form] && !dstr_cat(out, prefix[f->form]))
+	static char const *const prefix[] = { [2] = "0b", [8] = "0", [16] = "0x" };
+	unsigned const base = (unsigned)f->base & ~(unsigned)PIPE_PREFIX;
+	if ((f->base & PIPE_PREFIX) && !dstr_cat(out, prefix[base]))
 		return ENOMEM;
-	size_t const digits = f->form == PIPE_DEC ? 0 : f->form == PIPE_0B ? f->width
-	                    : ((size_t)f->width + 3) / 4;
-	return numeral_print(f->limbs, f->len, base[f->form], digits, out);
+	/* A field with a width has a base 2^shift (pipe_valid()). */
+	unsigned const shift = stdc_trailing_zeros(base);
+	size_t const digits = f->width ? ((size_t)f->width + shift - 1) / shift : 0;
+	return numeral_print(f->limbs, f->len, base, digits, out);
 }
 
 int
@@ -212,8 +220,8 @@ pipe_print (struct pipe_field const *fields,
 {
 	/* The fields go into line, which goes into out when the record ends:
 	 * a record of short fields is one append. A field that does not fit,
-	 * or a number of more than one limb or with a prefix, goes into out
-	 * after what line holds. line keeps a byte for each separator. */
+	 * or a number of more than one limb or in a base other than 10, goes
+	 * into out after what line holds. line keeps a byte for each separator. */
 	char line[256];
 	size_t fill = 0;
 	for (size_t i = 0; i < n; ++i) {
@@ -221,19 +229,19 @@ pipe_print (struct pipe_field const *fields,
 		if (!pipe_valid(f))
 			return EINVAL;
 		size_t const room = sizeof line - 1 - fill;
-		if (f->form == PIPE_DEC && f->len <= 1 && room >= UTIL_DECIMAL) {
+		if (f->base == 10 && f->len <= 1 && room >= UTIL_DECIMAL) {
 			char digits[UTIL_DECIMAL];
 			struct cstr_view const v =
 				util_decimal(digits + sizeof digits, f->len ? f->limbs[0] : 0, 0);
 			memcpy(line + fill, v.data, v.len);
 			fill += v.len;
-		} else if (f->form == PIPE_TEXT && f->len <= room) {
+		} else if (!f->base && f->len <= room) {
 			if (f->len)
 				memcpy(line + fill, f->text, f->len);
 			fill += f->len;
 		} else {
 			int const e = !dstr_cat_n(out, line, fill) ? ENOMEM
-			            : f->form != PIPE_TEXT ? pipe_print_number(f, out)
+			            : f->base ? pipe_print_number(f, out)
 			            : dstr_cat_n(out, f->text, f->len) ? 0 : ENOMEM;
 			if (e)
 				return e;

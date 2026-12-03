@@ -101,8 +101,8 @@ struct bfft_plugin_call {
 	uint64_t        *n;       /* limbs limbs, then limbs limbs of scratch */
 	size_t           limbs;   /* the limbs of a number */
 	size_t           bits;    /* the width of a number */
-	uint32_t         form;    /* the form of an output field: PIPE_0X or
-	                             PIPE_0B */
+	uint32_t         base;    /* the base of an output field, 16 or 2, with
+	                             PIPE_PREFIX */
 	uint32_t         action;  /* enum bfft_plugin_action */
 };
 
@@ -129,7 +129,7 @@ bfft_plugin_result (struct bfft_plugin_call *c,
 		return EINVAL;
 	}
 	bfft_plugin_transforms[c->action](c->n, c->bits, c->n + c->limbs);
-	struct pipe_field const out = pipe_number(c->n, c->limbs, (uint16_t)c->form,
+	struct pipe_field const out = pipe_number(c->n, c->limbs, (uint16_t)c->base,
 	                                          (uint32_t)c->bits, 0);
 	return mcp_slot_emit(c->slot, &out, 1);
 }
@@ -295,7 +295,7 @@ bfft_plugin_start (struct mcp_slot    *slot,
 		.n      = number,
 		.limbs  = limbs,
 		.bits   = bits,
-		.form   = base == 2 ? PIPE_0B : PIPE_0X,
+		.base   = (uint32_t)base | PIPE_PREFIX,
 		.action = (uint32_t)action,
 	};
 	*mcp_slot_own(slot) = c;
