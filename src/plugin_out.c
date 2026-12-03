@@ -20,6 +20,8 @@ plugin_out_put (struct plugin_out *out,
                 char const        *text,
                 size_t             len)
 {
+	if (!len)
+		return;
 	if (len > sizeof out->text - out->len)
 		plugin_out_flush(out);
 	if (len <= sizeof out->text) {
