@@ -268,6 +268,10 @@ morton_plugin_drop (struct mcp_slot *slot)
 	*own = nullptr;
 }
 
+/* The type and the range of a number in the schema of the tool. */
+#define MORTON_PLUGIN_WHOLE \
+        "\"type\":[\"integer\",\"string\"],\"minimum\":0,\"maximum\":18446744073709551614,"
+
 /* Returns the definition of morton as a new reference, or nullptr if
  * json-c cannot allocate memory.
  */
@@ -276,6 +280,7 @@ morton_plugin_definition (void const *service)
 {
 	(void)service;
 	static_assert(NUMERAL_BASE_MAX == 36, "the base in the texts");
+	static_assert(JB_UINT_MAX == UINT64_C(18446744073709551614), "the maximum in the schema");
 	struct jb_form forms[2 * MORTON_PLUGIN_ACTIONS];
 	size_t n = 0;
 	for (size_t action = 0; action < MORTON_PLUGIN_ACTIONS; ++action) {
@@ -307,13 +312,14 @@ morton_plugin_definition (void const *service)
 		"\"action\":{\"type\":\"string\",\"enum\":["
 		XL_JOIN(",", ",", MORTON_PLUGIN_ACTION_LIST(XL_JSON)) "],\"description\":"
 		"\"interleave: the code of x and y. deinterleave: x and y of the code n.\"},"
-		"\"x\":{\"type\":[\"integer\",\"string\"],\"description\":\"For interleave: the "
-		"number of the even bits of the code, as a JSON integer or as a string without a "
-		"sign: hexadecimal after 0x, binary after 0b, octal after 0, else decimal.\"},"
-		"\"y\":{\"type\":[\"integer\",\"string\"],\"description\":\"For interleave: the "
-		"number of the odd bits of the code, as x.\"},"
-		"\"n\":{\"type\":[\"integer\",\"string\"],\"description\":\"For deinterleave: the "
-		"code, as x.\"},"
+		"\"x\":{" MORTON_PLUGIN_WHOLE "\"description\":\"For interleave: the number of the "
+		"even bits of the code, as a JSON integer or as a string without a sign: "
+		"hexadecimal after 0x, binary after 0b, octal after 0, else decimal. A number from "
+		"2^53 on should be a string, and one from 2^64 - 1 on must be.\"},"
+		"\"y\":{" MORTON_PLUGIN_WHOLE "\"description\":\"For interleave: the number of the "
+		"odd bits of the code, as x.\"},"
+		"\"n\":{" MORTON_PLUGIN_WHOLE "\"description\":\"For deinterleave: the code, as "
+		"x.\"},"
 		"\"input\":{\"type\":\"string\",\"description\":\"Lines in place of the numbers: "
 		"x and y at the start of each line for interleave, and n for deinterleave. Spaces "
 		"and tabs split the numbers of a line, and a line without text is skipped.\"},"
@@ -325,6 +331,8 @@ morton_plugin_definition (void const *service)
 		"\"required\":[\"action\"],\"additionalProperties\":false}"));
 	return jb_set_takes(def, takes);
 }
+
+#undef MORTON_PLUGIN_WHOLE
 
 /* Starts a call of morton in @p slot with the arguments @p args: checks
  * the arguments, and computes the result for the numbers of the arguments,

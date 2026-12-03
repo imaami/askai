@@ -22247,6 +22247,8 @@ def check_bfft(binary, up, bfft):
             schema = tools[1]["inputSchema"]
             assert schema["properties"]["action"]["enum"] == ["enc", "dec", "reenc", "rev"] and \
                 schema["properties"]["bits"]["maximum"] == 1 << 26 and \
+                schema["properties"]["n"]["minimum"] == 1 - 2**63 and \
+                schema["properties"]["n"]["maximum"] == 2**64 - 2 and \
                 schema["required"] == ["action", "bits"] and \
                 schema["additionalProperties"] is False and \
                 schema["properties"]["offset"]["description"] == OFFSET_ABOUT, schema
@@ -22428,6 +22430,8 @@ def check_morton(binary, up, morton):
             schema = tools[2]["inputSchema"]
             assert schema["properties"]["action"]["enum"] == ["interleave", "deinterleave"] and \
                 schema["properties"]["base"]["maximum"] == 36 and \
+                all(schema["properties"][k]["minimum"] == 0 and
+                    schema["properties"][k]["maximum"] == 2**64 - 2 for k in "xyn") and \
                 schema["required"] == ["action"] and \
                 schema["additionalProperties"] is False and \
                 schema["properties"]["offset"]["description"] == OFFSET_ABOUT, schema

@@ -183,6 +183,8 @@ bfft_plugin_definition (void const *service)
 {
 	(void)service;
 	static_assert(BFFT_PLUGIN_BITS == 67108864, "the width in the texts");
+	static_assert(JB_UINT_MAX == UINT64_C(18446744073709551614), "the maximum in the schema");
+	static_assert(JB_INT_MIN == -INT64_C(9223372036854775807), "the minimum in the schema");
 	struct jb_form forms[BFFT_PLUGIN_ACTIONS * array_size(bfft_plugin_forms)];
 	size_t n = 0;
 	for (size_t action = 0; action < BFFT_PLUGIN_ACTIONS; ++action)
@@ -213,10 +215,12 @@ bfft_plugin_definition (void const *service)
 		"transform in bit-reversed order). rev: the bits in reverse order.\"},"
 		"\"bits\":{\"type\":\"integer\",\"minimum\":2,\"maximum\":67108864,"
 		"\"description\":\"The width of the numbers: a power of two from 2 to 2^26.\"},"
-		"\"n\":{\"type\":[\"integer\",\"string\"],\"description\":\"The number, as a "
-		"JSON integer or as a string without a + sign: hexadecimal after 0x, binary "
-		"after 0b, octal after 0, else decimal. A negative number stands for its two's "
-		"complement in bits bits.\"},"
+		"\"n\":{\"type\":[\"integer\",\"string\"],\"minimum\":-9223372036854775807,"
+		"\"maximum\":18446744073709551614,\"description\":\"The number, as a JSON integer "
+		"or as a string without a + sign: hexadecimal after 0x, binary after 0b, octal "
+		"after 0, else decimal. A number from 2^53 on or from -2^53 down should be a "
+		"string, and one from 2^64 - 1 on or from -2^63 down must be. A negative number "
+		"stands for its two's complement in bits bits.\"},"
 		"\"input\":{\"type\":\"string\",\"description\":\"Lines that start with a "
 		"number as for n, in place of n. The text up to the first space or tab of a "
 		"line is the number, and a line without text is skipped.\"},"
