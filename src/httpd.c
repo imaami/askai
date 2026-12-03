@@ -367,6 +367,9 @@ struct httpd_lane {
 	_Atomic uint32_t         idles;     /* the loop's: its idle connections */
 	_Atomic uint32_t         evicts;    /* home adds, the loop takes: idle
 	                                       connections to close */
+	_Atomic uint64_t const  *tasks;     /* the tasks the loop holds, which
+	                                       its task pool counts, or nullptr;
+	                                       set before the door opens */
 };
 
 /* What home's door and the client loops' servers share (R4): made before
@@ -2689,7 +2692,10 @@ httpd_home_weight (struct httpd_home *home,
 		lane->sampled = now;
 		lane->placed = 0;
 	}
-	return lane->conns + lane->placed + lane->util / 4;
+	/* A loop that holds a task weighs as one whose turns take all of its
+	 * time, at once, before a sample shows it. */
+	uint64_t const tasks = lane->tasks && hist_get(lane->tasks) ? 1000 : 0;
+	return lane->conns + lane->placed + (lane->util > tasks ? lane->util : tasks) / 4;
 }
 
 /* The lighter of two client loops chosen at random (design section 3), or
@@ -3319,6 +3325,14 @@ httpd_hub_counts (struct httpd_hub const *hub,
                   size_t                  i)
 {
 	return &hub->lane[i].metrics;
+}
+
+void
+httpd_hub_tasks (struct httpd_hub       *hub,
+                 size_t                  i,
+                 _Atomic uint64_t const *held)
+{
+	hub->lane[i].tasks = held;
 }
 
 struct httpd_home *

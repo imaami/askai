@@ -624,10 +624,9 @@ askai_client_start (void           *ctx,
 	mine->stash = &app->keep.stash.metrics;
 	mine->mcp = &app->counts;
 	mine->conns = httpd_hub_counts(s->hub, i);
-	if (s->tasks) {
-		task_pool_attach(s->tasks, loop);
-		mine->tasks = task_pool_loop_counts(s->tasks, i);
-	}
+	task_pool_attach(s->tasks, loop, &mine->conns->open);
+	mine->tasks = task_pool_loop_counts(s->tasks, i);
+	httpd_hub_tasks(s->hub, i, task_pool_load(s->tasks, i));
 	int e = askai_client_parts(app, loop, blockers);
 	if (!e)
 		app->httpd = httpd_create(loop, s->hub, i, mcp_app(app->keep.mcp),
@@ -654,8 +653,7 @@ askai_client_stop (void        *ctx,
                    struct loop *loop)
 {
 	struct askai_client *app = ctx;
-	if (app->shared->tasks)
-		task_pool_detach(app->shared->tasks, loop);
+	task_pool_detach(app->shared->tasks, loop);
 	httpd_destroy(&app->httpd);
 	mcp_destroy(&app->keep.mcp);
 	askai_keep_stop(&app->keep, loop);
@@ -702,7 +700,7 @@ askai_shared_make (struct askai_shared *s,
 	if (cfg->n_gits &&
 	    !(s->git = git_create(cfg->gits, cfg->n_gits, cfg->git_timeout, &e)))
 		return e;
-	if (flag_any(cfg->flags, CFG_TEST_TASK) && !(s->tasks = task_pool_create(n, &e)))
+	if (!(s->tasks = task_pool_create(n, &e)))
 		return e;
 	s->clients = calloc(n, sizeof *s->clients);
 	s->loops = calloc(n + 1, sizeof *s->loops);
@@ -832,10 +830,10 @@ askai_shared_fini (struct askai_shared *s)
 	s->clients = nullptr;
 }
 
-/* Say how the tasks of @p n client loops ended: every loop has stopped, and
- * the counts are whole, but where a blocker still busy kept the loops
- * unfinished, their inboxes unread, the tasks those held are under way
- * still.
+/* Say how the tasks of @p n client loops ended, if any was submitted: every
+ * loop has stopped, and the counts are whole, but where a blocker still busy
+ * kept the loops unfinished, their inboxes unread, the tasks those held are
+ * under way still.
  */
 static void
 askai_tasks_report (struct task_pool const *tasks,
@@ -846,6 +844,8 @@ askai_tasks_report (struct task_pool const *tasks,
 	for (size_t i = 0; i < n; ++i)
 		moved += hist_get(&task_pool_loop_counts(tasks, i)->moved);
 	uint64_t submitted = hist_get(&t->submitted);
+	if (!submitted)
+		return;
 	uint64_t done = hist_get(&t->done);
 	uint64_t cancelled = hist_get(&t->cancelled);
 	uint64_t abandoned = hist_get(&t->abandoned);
@@ -882,7 +882,7 @@ askai_run (struct askai_shared *s,
 		.http = &home->http,
 		.jobs = &home->jobs,
 		.man = s->manual ? manual_counts(s->manual) : nullptr,
-		.tasks = s->tasks ? task_pool_counts(s->tasks) : nullptr,
+		.tasks = task_pool_counts(s->tasks),
 		.ledger = ledger_counts(s->ledger),
 		.n_loops = n + 1
 	};
@@ -916,8 +916,7 @@ askai_run (struct askai_shared *s,
 	);
 	log_threshold = flag_any(cfg->flags, CFG_VERBOSE) ? LOG_VERBOSE : LOG_INFO;
 	int status = brainstem_run(&bcfg);
-	if (s->tasks)
-		askai_tasks_report(s->tasks, n);
+	askai_tasks_report(s->tasks, n);
 	return status;
 }
 

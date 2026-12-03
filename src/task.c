@@ -15,6 +15,8 @@
 struct task_lane {
 	_Atomic(struct loop *) loop;     /* the loop, stored as it attaches;
 	                                    nullptr until then */
+	_Atomic uint64_t const *conns;   /* the connections the loop serves,
+	                                    set before loop */
 	struct list            held;     /* the loop's: the tasks it holds */
 	uint64_t               rng;      /* the loop's: its choices' xorshift64 */
 	struct task_metrics    metrics;  /* the loop's */
@@ -59,6 +61,18 @@ task_lane_leave (struct task_lane *lane,
 	hist_count(&lane->load, -1ULL);
 }
 
+/* The next number of the choices of @p self's loop: xorshift64. */
+static uint64_t
+task_lane_random (struct task_lane *self)
+{
+	uint64_t r = self->rng;
+	r ^= r << 13;
+	r ^= r >> 7;
+	r ^= r << 17;
+	self->rng = r;
+	return r;
+}
+
 /* The lighter of two lanes picked at random by @p self's loop, none of them
  * @p self's own if @p other; @p self's if there is no other to pick.
  */
@@ -73,11 +87,7 @@ task_pool_choose (struct task_pool *pool,
 	size_t me = (size_t)(self - pool->lane);
 	if (other && n == 2)
 		return &pool->lane[!me];
-	uint64_t r = self->rng;
-	r ^= r << 13;
-	r ^= r >> 7;
-	r ^= r << 17;
-	self->rng = r;
+	uint64_t const r = task_lane_random(self);
 	/* Two lanes apart, of those to pick from: all, or all but this one. */
 	size_t m = n - other;
 	size_t a = r % m;
@@ -225,12 +235,14 @@ task_pool_destroy (struct task_pool **p_pool)
 }
 
 void
-task_pool_attach (struct task_pool *pool,
-                  struct loop      *loop)
+task_pool_attach (struct task_pool       *pool,
+                  struct loop            *loop,
+                  _Atomic uint64_t const *conns)
 {
 	struct task_lane *lane = task_pool_lane(pool, loop);
 	list_init(&lane->held);
 	lane->rng = loop_clock() * 0x9e3779b97f4a7c15 | 1;
+	lane->conns = conns;
 	atomic_store_explicit(&lane->loop, loop, memory_order_release);
 }
 
@@ -258,6 +270,13 @@ task_pool_loop_counts (struct task_pool const *pool,
 	return &pool->lane[i].metrics;
 }
 
+_Atomic uint64_t const *
+task_pool_load (struct task_pool const *pool,
+                size_t                  i)
+{
+	return &pool->lane[i].load;
+}
+
 struct task_pool_metrics const *
 task_pool_counts (struct task_pool const *pool)
 {
@@ -272,13 +291,15 @@ task_init (struct task      *task,
                                      struct loop *loop,
                                      uint64_t     until),
            void           (*back)  (struct loop *loop,
-                                    struct msg  *msg))
+                                    struct msg  *msg),
+           void           (*free)  (struct task *task))
 {
 	task->step = loop_step(task_step);
 	task->msg = msg(nullptr);
 	task->hook = list(nullptr);
 	task->slice = slice;
 	task->back = back;
+	task->free = free;
 	task->pool = pool;
 	task->owner = loop;
 	task->moves = 0;
@@ -293,6 +314,34 @@ task_submit (struct task *task,
 	struct task_lane *self = task_pool_lane(pool, loop);
 	hist_count(&pool->metrics.submitted, 1);
 	task_lane_place(self, task_pool_choose(pool, self, false), task, loop);
+}
+
+int
+task_submit_idle (struct task *task,
+                  struct loop *loop)
+{
+	struct task_pool *pool = task->pool;
+	struct task_lane *self = task_pool_lane(pool, loop);
+	size_t const n = pool->n;
+	/* From a lane picked at random, so that the claims spread. A lane
+	 * whose load goes from 0 to 1 is claimed, and a stopped loop's load
+	 * is never 0. */
+	size_t const first = (size_t)(task_lane_random(self) % n);
+	for (size_t k = 0; k < n; ++k) {
+		struct task_lane *lane = &pool->lane[(first + k) % n];
+		struct loop *to = atomic_load_explicit(&lane->loop, memory_order_acquire);
+		uint64_t idle = 0;
+		if (lane == self || !to || atomic_load_explicit(lane->conns, memory_order_relaxed) ||
+		    !atomic_compare_exchange_strong(&lane->load, &idle, 1))
+			continue;
+		task->msg.fn = task_arrive;
+		if (!loop_post(to, &task->msg)) {
+			hist_count(&pool->metrics.submitted, 1);
+			return 0;
+		}
+		hist_count(&lane->load, -1ULL);
+	}
+	return EBUSY;
 }
 
 void
@@ -310,6 +359,10 @@ void
 task_put (struct task *task,
           uint64_t     refs)
 {
-	if (atomic_fetch_and_explicit(&task->refs, ~refs, memory_order_acq_rel) == refs)
+	if (atomic_fetch_and_explicit(&task->refs, ~refs, memory_order_acq_rel) != refs)
+		return;
+	if (task->free)
+		task->free(task);
+	else
 		free(task);
 }

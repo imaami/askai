@@ -138,6 +138,17 @@ extern struct metrics_conns const *
 httpd_hub_counts (struct httpd_hub const *hub,
                   size_t                  i);
 
+/** Gives home the count of the tasks that client loop @p i holds,
+ *  @p held, which the loop's task pool keeps (src/task.h), before the
+ *  door opens: home places no connection on a loop that holds a task if
+ *  another loop it looks at holds none, as such a loop runs the steps of
+ *  calls for other loops.
+ */
+extern void
+httpd_hub_tasks (struct httpd_hub       *hub,
+                 size_t                  i,
+                 _Atomic uint64_t const *held);
+
 /**
  * Home's door on home's @p loop: listen on cfg->listen, and from
  * httpd_home_open() on, accept clients and place each on a client loop of

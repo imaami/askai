@@ -6,7 +6,9 @@
  * Its owner, on a client loop, submits a task, which goes to the lighter of
  * two client loops, chosen at random: the one holding fewer tasks, each loop
  * counting the tasks placed on it as they are placed, so that placements in
- * a burst spread rather than herd. A loop that holds more than TASK_BACKLOG
+ * a burst spread rather than herd. Or the owner submits it to an idle loop:
+ * another client loop that holds no task and serves no connection, which
+ * the task claims (task_submit_idle()). A loop that holds more than TASK_BACKLOG
  * tasks, more than 2 ms of slices waiting, moves a task at the end of its
  * slice to the lighter of two other loops, if that holds two fewer at least.
  * Once its slices are done, or it is cancelled, the task goes back to its
@@ -14,7 +16,8 @@
  *
  * A task is plain memory, the first member of a malloc()ed object, that one
  * thread holds at a time: its owner, or the loop that runs it, between which
- * it moves by message (R1, R3). One word in it is shared (R4): its
+ * it moves by message (R1, R3). The drop of its last reference frees the
+ * object, with the task's free function if the object holds more. One word in it is shared (R4): its
  * references, a bit for the owner's and a bit for the runner's. Either can
  * be dropped first as askai stops, and the drop of the last frees the task.
  * The owner's bit is the cancel order too: the loop that runs the task reads
@@ -77,6 +80,9 @@ struct task {
 	 *  it owns the runner's reference. */
 	void            (*back)  (struct loop *loop,
 	                          struct msg  *msg);
+	/** Frees the object of the task at the drop of its last reference, on
+	 *  the thread of that drop; nullptr for free(). */
+	void            (*free)  (struct task *task);
 	struct task_pool *pool;
 	struct loop      *owner;
 	uint64_t          moves;   /**< times it moved between loops */
@@ -116,11 +122,13 @@ extern void
 task_pool_destroy (struct task_pool **p_pool);
 
 /** Take client loop @p loop's part, as it starts: tasks may come to it from
- *  then on.
+ *  then on. @p conns is the count of the connections that the loop serves,
+ *  which the loop writes and task_submit_idle() reads.
  */
 extern void
-task_pool_attach (struct task_pool *pool,
-                  struct loop      *loop);
+task_pool_attach (struct task_pool       *pool,
+                  struct loop            *loop,
+                  _Atomic uint64_t const *conns);
 
 /** Let go of the tasks client loop @p loop holds, as it stops: they never run
  *  again, nor go back to their owners, who let go of them as they end the
@@ -135,12 +143,21 @@ extern struct task_metrics const *
 task_pool_loop_counts (struct task_pool const *pool,
                        size_t                  i);
 
+/** Returns the count of the tasks placed on the loop @p i of @p pool and not
+ *  gone from it, which placers add to and the loop takes away from; once
+ *  the loop has stopped, so many that no placer chooses it.
+ */
+extern _Atomic uint64_t const *
+task_pool_load (struct task_pool const *pool,
+                size_t                  i);
+
 /** Returns the counts of the work of @p pool. */
 extern struct task_pool_metrics const *
 task_pool_counts (struct task_pool const *pool);
 
 /** Initialize @p task, in storage just allocated, for its owner @p loop:
- *  slices in @p slice, back to @p back.
+ *  slices in @p slice, back to @p back, freed with @p free, or with free()
+ *  if @p free is nullptr.
  */
 extern void
 task_init (struct task      *task,
@@ -150,12 +167,22 @@ task_init (struct task      *task,
                                      struct loop *loop,
                                      uint64_t     until),
            void           (*back)  (struct loop *loop,
-                                    struct msg  *msg));
+                                    struct msg  *msg),
+           void           (*free)  (struct task *task));
 
 /** Submit @p task from its owner's loop, @p loop, placing it. */
 extern void
 task_submit (struct task *task,
              struct loop *loop);
+
+/** Submit @p task from its owner's loop, @p loop, to an idle loop: another
+ *  client loop that holds no task and serves no connection, which the task
+ *  claims as it is placed there, so that no other task claims it too.
+ *  Returns 0, or EBUSY if no loop is idle, and the task is placed nowhere.
+ */
+extern int
+task_submit_idle (struct task *task,
+                  struct loop *loop);
 
 /** The owner lets go of @p task: drops the owner's reference, which cancels
  *  the task if it is not back.

@@ -4215,7 +4215,7 @@ mcp_slot_spin (struct mcp_slot    *slot,
 		mcp_slot_fail(slot, e);
 		return;
 	}
-	task_init(&s->task, mcp->st->tasks, loop, mcp_spin_slice, mcp_spin_back);
+	task_init(&s->task, mcp->st->tasks, loop, mcp_spin_slice, mcp_spin_back, nullptr);
 	s->left = n;
 	s->slices = 0;
 	s->x = loop->now | 1;
