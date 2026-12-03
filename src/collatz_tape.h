@@ -27,8 +27,10 @@
  * number more than 3 / 2^v times as large, where v is its halvings, so the
  * g steps make it more than 2^(0.3349 g - 0.75) times as large.
  *
- * A number is limbs of libgmp, as in collatz.h. No function of the module
- * allocates memory or assigns to errno.
+ * A number is limbs of libgmp, as in collatz.h. N is in allocated limbs
+ * that grow with it: collatz_tape_init() allocates them,
+ * collatz_tape_push() makes room for more, and collatz_tape_fini() frees
+ * them. No function of the module assigns to errno.
  */
 #ifndef ASKAI_SRC_COLLATZ_TAPE_H_
 #define ASKAI_SRC_COLLATZ_TAPE_H_
@@ -38,35 +40,43 @@
 
 enum {
 	/** bits of N, at most. h is at most 1.25 g + 1 after g tame steps,
-	 *  and a step needs h + 2 bits, so N fits for at least 419428 tame
-	 *  steps. */
-	COLLATZ_TAPE_BITS  = 1 << 19,
-	COLLATZ_TAPE_LIMBS = COLLATZ_TAPE_BITS / GMP_NUMB_BITS,
+	 *  and a step needs h + 2 bits, so N fits for at least 107374179
+	 *  tame steps. */
+	COLLATZ_TAPE_BITS = 1 << 27,
 };
 
 /** The steps of a tape that were read, and the first steps of them that
- *  are in each language. The limbs at and above cap + limbs are 0.
+ *  are in each language. The limbs of the room of N above N are 0.
  */
 struct collatz_tape {
-	uint64_t  steps;      //!< steps read
-	uint64_t  tame;       //!< first steps that are tame
-	uint64_t  spaced;     //!< first steps that are protected
-	uint64_t  h;          //!< the cap c is N / 2^h
-	mp_size_t limbs;      //!< limbs of N
-	uint32_t  spacing;    //!< k
-	uint32_t  ones;       //!< steps of 1 halving since the last step of
+	mp_limb_t *cap;       //!< N, in room limbs
+	uint64_t   steps;     //!< steps read
+	uint64_t   tame;      //!< first steps that are tame
+	uint64_t   spaced;    //!< first steps that are protected
+	uint64_t   h;         //!< the cap c is N / 2^h
+	mp_size_t  limbs;     //!< limbs of N
+	mp_size_t  room;      //!< limbs at cap, more than limbs
+	uint32_t   spacing;   //!< k
+	uint32_t   ones;      //!< steps of 1 halving since the last step of
 	                      //!< 2 halvings, at most k
-	mp_limb_t cap[COLLATZ_TAPE_LIMBS];  //!< N
 };
 
 /**
  * Initializes @p dest as a tape of no steps, with the spacing @p spacing
- * for the protected words. Returns 0, or EINVAL if @p dest is nullptr or
- * @p spacing is 0.
+ * for the protected words, and allocates the room of N. Returns 0, EINVAL
+ * if @p dest is nullptr or @p spacing is 0, or ENOMEM. @p dest is not
+ * changed if the function fails.
  */
 extern int
 collatz_tape_init (struct collatz_tape *dest,
                    uint32_t             spacing);
+
+/**
+ * Frees the room of N of @p t, which can be nullptr or a tape of zero
+ * bytes, and makes the room empty.
+ */
+extern void
+collatz_tape_fini (struct collatz_tape *t);
 
 /**
  * Makes @p t a tape of no steps again, with its spacing. The work is a
@@ -76,8 +86,9 @@ extern void
 collatz_tape_rewind (struct collatz_tape *t);
 
 /**
- * Reads a step of @p halvings halvings into @p t. Returns 0, or ERANGE
- * and leaves @p t unchanged if N would be over COLLATZ_TAPE_BITS bits.
+ * Reads a step of @p halvings halvings into @p t. Returns 0, or leaves
+ * @p t unchanged and returns ERANGE if N would be over COLLATZ_TAPE_BITS
+ * bits, or ENOMEM if the room of N cannot grow.
  */
 extern int
 collatz_tape_push (struct collatz_tape *t,

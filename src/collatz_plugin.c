@@ -906,6 +906,7 @@ collatz_plugin_call_destroy (struct collatz_plugin_call **p_call)
 	c->rows = nullptr;
 	free(c->chains);
 	c->chains = nullptr;
+	collatz_tape_fini(c->tape);
 	free(c->tape);
 	c->tape = nullptr;
 	free(c->scan);
@@ -1616,13 +1617,14 @@ collatz_plugin_call_words (struct collatz_plugin_call *c,
 }
 
 /* Stores a tape of no steps, with the spacing @p spacing, in the call
- * @p c. Returns 0, or ENOMEM.
+ * @p c. Returns 0, or ENOMEM. A tape of zero bytes has no room for
+ * collatz_tape_fini() to free if collatz_tape_init() fails.
  */
 static int
 collatz_plugin_call_tape (struct collatz_plugin_call *c,
                           uint32_t                    spacing)
 {
-	c->tape = malloc(sizeof *c->tape);
+	c->tape = calloc(1, sizeof *c->tape);
 	return c->tape ? collatz_tape_init(c->tape, spacing) : ENOMEM;
 }
 

@@ -932,6 +932,9 @@ check_tape_words (void)
 			CHECK(!t.cap[i]);
 	}
 	mpq_clear(m.c);
+	collatz_tape_fini(&t);
+	CHECK(!t.cap && !t.room);
+	collatz_tape_fini(nullptr);
 }
 
 /* Returns the steps of the tame start of the sequence of the odd number
@@ -987,12 +990,15 @@ check_tape_sequences (void)
 	CHECK(most == 23 && at == 256681);
 
 	CHECK(collatz_tape_init(nullptr, 1) == EINVAL);
-	CHECK(collatz_tape_init(&t, 0) == EINVAL);
+	copy = t;
+	CHECK(collatz_tape_init(&t, 0) == EINVAL && !memcmp(&t, &copy, sizeof t));
+	collatz_tape_fini(&t);
 	CHECK(!collatz_tape_init(&t, 2));
 	t.h = COLLATZ_TAPE_BITS - 1;
 	copy = t;
 	CHECK(collatz_tape_push(&t, 1) == ERANGE && !memcmp(&t, &copy, sizeof t));
 	CHECK(!collatz_tape_push(&t, 3) && t.steps == 1 && !t.tame && !t.spaced);
+	collatz_tape_fini(&t);
 }
 
 int
