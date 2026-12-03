@@ -676,6 +676,8 @@ struct collatz_plugin_call {
 	uint64_t                    written;  /* the bytes of the output */
 	/* bits of a number of the sequence, at most */
 	uint64_t                    longest;
+	/* For chains: the next line of collatz_plugin_call_chained(). */
+	uint64_t                    chained;
 	/* The sums of the counts of the numbers of the steps of the output. */
 	uint64_t                    total[COLLATZ_TALLIES];
 	/* For profile and sweep: the step of the largest number of the output
@@ -686,6 +688,9 @@ struct collatz_plugin_call {
 	 * less than the number at the place from, or UINT64_MAX before that
 	 * step. */
 	uint64_t                    descent;
+	/* For groups: the group of the next line of the number of the step,
+	 * or a group of length 0 before its first line. */
+	struct collatz_group        group;
 	struct collatz_step         s;        /* of n, in the phase print */
 	struct collatz_step         start;    /* of the number at the place
 	                                         from */
@@ -1181,33 +1186,44 @@ collatz_plugin_call_images (struct collatz_plugin_call *c)
 }
 
 /* Appends a line for each group of the number of @p c to the output of
- * @p c: the step, the position of the lowest bit, the length, c if a
+ * @p c, from the group c->group on, or from the lowest group if its length
+ * is 0: the step, the position of the lowest bit, the length, c if a
  * carry enters the group and - if none does, the gap above the group, and
- * the event at that gap, or - at the top group.
+ * the event at that gap, or - at the top group. Returns true once the line
+ * of the top group is appended, and c->group has the length 0 again.
+ * Returns false before that if the pipe that the call writes into is full
+ * or the output failed, with c->group the group of the next line.
  */
-static void
+static bool
 collatz_plugin_call_groups (struct collatz_plugin_call *c)
 {
-	struct collatz_group g = collatz_group(c->n, c->at.limbs,
-	                                       !(c->on & A(TRIPLE)));
+	struct collatz_group *const g = &c->group;
 
+	if (!g->len)
+		*g = collatz_group(c->n, c->at.limbs, !(c->on & A(TRIPLE)));
 	do {
-		uint64_t const pos = c->at.shift + g.pos;
-		struct cstr_view const mark = g.carried ? CSTR_VIEW("c")
-		                                        : CSTR_VIEW("-");
+		uint64_t const pos = c->at.shift + g->pos;
+		struct cstr_view const mark = g->carried ? CSTR_VIEW("c")
+		                                         : CSTR_VIEW("-");
 		struct cstr_view const event =
-			g.gap ? collatz_plugin_names[g.event] : CSTR_VIEW("-");
+			g->gap ? collatz_plugin_names[g->event]
+			       : CSTR_VIEW("-");
 		struct pipe_field const fields[] = {
 			pipe_number(&c->at.t, 1, PIPE_DEC, 0, '\t'),
 			pipe_number(&pos, 1, PIPE_DEC, 0, '\t'),
-			pipe_number(&g.len, 1, PIPE_DEC, 0, '\t'),
+			pipe_number(&g->len, 1, PIPE_DEC, 0, '\t'),
 			pipe_text(mark, '\t'),
-			pipe_number(&g.gap, 1, PIPE_DEC, 0, '\t'),
+			pipe_number(&g->gap, 1, PIPE_DEC, 0, '\t'),
 			pipe_text(event, 0),
 		};
 
 		collatz_plugin_call_emit(c, fields, array_size(fields));
-	} while (collatz_group_next(&g, c->n, c->at.limbs));
+		if (!collatz_group_next(g, c->n, c->at.limbs)) {
+			g->len = 0;
+			return true;
+		}
+	} while (!c->out.e && !mcp_slot_wait_room(c->out.slot));
+	return false;
 }
 
 /* Appends the line of table of the step of @p c to the output of @p c:
@@ -1977,35 +1993,44 @@ collatz_plugin_call_chains (struct collatz_plugin_call *c)
  * bottom for a chain at the low end of a number or inner for a chain above
  * it, c if a carry enters the chain or - if none does, the length, and the
  * count of those chains, with a tab between two. The lines are in the
- * order of the kinds, and then of the lengths.
+ * order of the kinds, and then of the lengths. The lines of every kind and
+ * length, those of no chains too, are numbered from 0, and the output
+ * starts at the line c->chained. Returns true once the last line is
+ * appended. Returns false before that if the pipe that the call writes
+ * into is full or the output failed, with c->chained the next line.
  */
-static void
+static bool
 collatz_plugin_call_chained (struct collatz_plugin_call *c)
 {
-	for (unsigned kind = 0; kind < COLLATZ_PLUGIN_CHAIN_KINDS; ++kind) {
+	uint64_t const lines = COLLATZ_PLUGIN_CHAIN_KINDS * c->lengths;
+
+	for (; c->chained < lines; ++c->chained) {
+		unsigned const kind = (unsigned)(c->chained / c->lengths);
+		uint64_t const len = c->chained % c->lengths;
+
+		if (!len || !c->chains[len][kind])
+			continue;
+
 		struct cstr_view const where =
 			kind & COLLATZ_PLUGIN_CHAIN_INNER ? CSTR_VIEW("inner")
 			                                  : CSTR_VIEW("bottom");
 		struct cstr_view const mark =
 			kind & COLLATZ_PLUGIN_CHAIN_PLAIN ? CSTR_VIEW("-")
 			                                  : CSTR_VIEW("c");
+		struct pipe_field const fields[] = {
+			pipe_text(where, '\t'),
+			pipe_text(mark, '\t'),
+			pipe_number(&len, 1, PIPE_DEC, 0, '\t'),
+			pipe_number(&c->chains[len][kind], 1, PIPE_DEC, 0, 0),
+		};
 
-		for (uint64_t len = 1; len < c->lengths; ++len) {
-			uint64_t const *const count = &c->chains[len][kind];
-
-			if (!*count)
-				continue;
-
-			struct pipe_field const fields[] = {
-				pipe_text(where, '\t'),
-				pipe_text(mark, '\t'),
-				pipe_number(&len, 1, PIPE_DEC, 0, '\t'),
-				pipe_number(count, 1, PIPE_DEC, 0, 0),
-			};
-
-			collatz_plugin_call_emit(c, fields, array_size(fields));
+		collatz_plugin_call_emit(c, fields, array_size(fields));
+		if (c->out.e || mcp_slot_wait_room(c->out.slot)) {
+			++c->chained;
+			return false;
 		}
 	}
+	return true;
 }
 
 /* Appends the number of @p c to the output of @p c in the base of the
@@ -2034,20 +2059,16 @@ collatz_plugin_call_number (struct collatz_plugin_call *c)
 	collatz_plugin_call_put(c, "\n", 1);
 }
 
-/* The phase numbers, for number: appends the number of @p c and multiplies
- * it, until the step c->end or until the number 1, which is the last
- * number of the output. Returns 0, or EOVERFLOW or ENOMEM of the next
- * step.
+/* The phase numbers, for number: appends the number of @p c, and
+ * multiplies it unless it is the number of the last step of the output or
+ * the number 1, which end the output. Returns 0, or EOVERFLOW or ENOMEM of
+ * the next step.
  */
 static int
 collatz_plugin_call_numbers (struct collatz_plugin_call *c)
 {
-	if (c->at.t == c->end) {
-		c->phase = COLLATZ_PLUGIN_PHASE_DONE;
-		return 0;
-	}
 	collatz_plugin_call_number(c);
-	if (collatz_plugin_call_one(c)) {
+	if (collatz_plugin_call_one(c) || c->at.t + 1 == c->end) {
 		c->phase = COLLATZ_PLUGIN_PHASE_DONE;
 		return 0;
 	}
@@ -2173,7 +2194,8 @@ collatz_plugin_call_print (struct collatz_plugin_call *c)
 			collatz_plugin_call_profile(c);
 			break;
 		case COLLATZ_PLUGIN_CHAINS:
-			collatz_plugin_call_chained(c);
+			if (!collatz_plugin_call_chained(c))
+				return c->out.e;
 			break;
 		default:
 			break;
@@ -2182,15 +2204,18 @@ collatz_plugin_call_print (struct collatz_plugin_call *c)
 		return 0;
 	}
 
+	/* The lines of groups need no product, and come a part at a time
+	 * while the pipe that the call writes into is full. */
+	if (c->action == COLLATZ_PLUGIN_GROUPS
+	    && !collatz_plugin_call_groups(c))
+		return c->out.e;
+
 	uint64_t const low = collatz_plugin_call_multiply(c);
 	int e = 0;
 
 	switch (c->action) {
 	case COLLATZ_PLUGIN_TABLE:
 		collatz_plugin_call_table(c, low);
-		break;
-	case COLLATZ_PLUGIN_GROUPS:
-		collatz_plugin_call_groups(c);
 		break;
 	case COLLATZ_PLUGIN_ROWS:
 		collatz_plugin_call_marked(c);

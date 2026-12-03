@@ -21541,6 +21541,9 @@ def check_collatz(binary, up, collatz):
                                (8, "033\n051\n037\n"), (36, "r\n15\nv\n")):
                 assert ok(ai, action="number", n=27, steps=3, base=base) == want, base
             assert ok(ai, action="number", n=1, triple=True, steps=4) == "0x1\n0x3\n0x9\n0x1b\n"
+            # The number of the last step of the output is not multiplied:
+            # 3^82697 is 131072 bits long, and 3^82698 would be too long.
+            assert ok(ai, action="number", n=1, triple=True, first=82697) == f"{3 ** 82697:#x}\n"
 
             # The binary notation: a digit or digits in parentheses, ^ and a
             # count after either for that many copies, and spaces between
@@ -22405,6 +22408,11 @@ def check_pipeline(binary, up, debruijn, bfft, collatz):
             # when collatz ends; rows are no numbers.
             assert ok(ai, calls=[step("collatz", action="number", n=27, steps=3, base=8),
                                  step("bfft", action="rev", bits=8)]) == "0xd8\n0x94\n0xf8\n"
+            # The groups of one step are more records than a pipe can hold,
+            # and come a part at a time: 150000 groups of one bit, each a line
+            # whose first field is the step 0.
+            assert ok(ai, calls=[step("collatz", action="groups", n="0b(10)^150000", steps=1),
+                                 step("bfft", action="enc", bits=8)]) == "0x00\n" * 150000
             assert refused(ai, calls=[step("collatz", action="rows", n=27, steps=2),
                                       step("bfft", action="enc", bits=16)]).startswith(
                 "Call 2 (bfft) failed: The number of line 1 of input must be an integer")
