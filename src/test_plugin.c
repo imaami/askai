@@ -1,6 +1,6 @@
 /** @file test_plugin.c
  *
- * A plugin for the tests (tests/askai.py). It has five tools.
+ * A plugin for the tests (tests/askai.py). It has six tools.
  *
  * The output of a test_echo call is the value of the call's string argument
  * "text".
@@ -33,6 +33,10 @@
  * "greeting=" and the greeting of the plugin's configuration, or "none" if
  * the call gets no configuration. check_plugin runs it.
  *
+ * test_records writes the records of its input as they are. It has no
+ * TOOL_AWAY, so its steps run on the loop of its call, and check_away puts
+ * it between stages of a pipeline that run on idle loops.
+ *
  * Each function that askai calls checks the pointers that it gets once, at
  * its start, and the plugin checks what the getters of the call API
  * return before it uses that.
@@ -52,7 +56,7 @@
 
 PLUGIN_MANIFEST(.name = "test",
                 .tools = { "test_echo", "test_state", "test_misuse", "test_fetch",
-                           "test_config" });
+                           "test_config", "test_records" });
 
 /* The plugin's configuration. */
 struct test_plugin_config {
@@ -732,6 +736,51 @@ test_plugin_config_start (struct mcp_slot    *slot,
 	mcp_slot_tellf(slot, 0, "greeting=%s", c->greeting.data);
 }
 
+/* Returns the definition of test_records as a new reference, or nullptr if
+ * json-c cannot allocate memory.
+ */
+static struct json_object *
+test_plugin_records_definition (void const *service)
+{
+	(void)service;
+	return json_tokener_parse(
+		"{\"name\":\"test_records\","
+		"\"description\":\"Writes the records of the input unchanged.\","
+		"\"inputSchema\":{\"type\":\"object\","
+		"\"properties\":{\"input\":{\"type\":\"string\"}},"
+		"\"additionalProperties\":false}}");
+}
+
+/* Writes the record of the @p n fields at @p fields as it is. */
+static int
+test_plugin_records_put (void                    *call,
+                         struct pipe_field const *fields,
+                         size_t                   n,
+                         uint64_t                 line)
+{
+	(void)line;
+	return mcp_slot_emit(call, fields, n);
+}
+
+/* Reads the records of the input and writes each, for a quarter of a
+ * millisecond at most (mcp_slot_records()).
+ */
+static void
+test_plugin_records_step (struct mcp_slot *slot)
+{
+	if (slot)
+		(void)mcp_slot_records(slot, test_plugin_records_put, slot);
+}
+
+/* The start of a test_records call is its first step. */
+static void
+test_plugin_records_start (struct mcp_slot    *slot,
+                           struct json_object *args)
+{
+	(void)args;
+	test_plugin_records_step(slot);
+}
+
 struct plugin const askai_plugin = {
 	.tools = {
 		{
@@ -758,6 +807,11 @@ struct plugin const askai_plugin = {
 		{
 			.definition = test_plugin_config_definition,
 			.start = test_plugin_config_start
+		},
+		{
+			.definition = test_plugin_records_definition,
+			.start = test_plugin_records_start,
+			.step = test_plugin_records_step
 		},
 	},
 	.instance_init = test_plugin_instance_init,

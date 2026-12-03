@@ -18706,7 +18706,7 @@ def check_plugin(binary, up, plugin):
                              timeout=5)
         assert run.returncode == 2 and 'role r: askai offers no tool "test"; the tools ' \
             'are ask_ai, man, test_echo, test_state, test_misuse, test_fetch, ' \
-            'test_config\n' in run.stderr, run.stderr
+            'test_config, test_records\n' in run.stderr, run.stderr
 
         # Without roles every client may call the plugin's tool. Its id
         # follows those of askai's own tools. As askai starts, before its
@@ -18717,7 +18717,7 @@ def check_plugin(binary, up, plugin):
             tools = ai.rpc("tools/list")[2]["result"]["tools"]
             assert [t["name"] for t in tools] == \
                 ["ask_ai", "man", "test_echo", "test_state", "test_misuse",
-                 "test_fetch", "test_config"], tools
+                 "test_fetch", "test_config", "test_records"], tools
             assert ai.listed("built-in tools for clients:") == [
                 "ask_ai      on", "man         on", "git         off (--git PATH)",
                 "code        off (--code REPO=FILE)", "notes       off (--notes DIR)",
@@ -18799,7 +18799,7 @@ def check_plugin(binary, up, plugin):
                 "tools           test_echo", "metrics         no"], ai.log
             assert ai.listed("warning: no role lists these tools:") == [
                 "ask_ai", "man", "test_state", "test_misuse", "test_fetch",
-                "test_config"], ai.log
+                "test_config", "test_records"], ai.log
             assert text_of(call(ai, "test_echo", {"text": "a"})["result"]) == "a"
             assert call(ai, "man", {"name": "ls"})["error"]["message"] == \
                 "Tool not available: man"
@@ -18812,7 +18812,8 @@ def check_plugin(binary, up, plugin):
             ai.wait_list("role both:", [
                 "tools           man", "                test_echo", "metrics         no"])
             ai.wait_list("warning: no role lists these tools:", [
-                "ask_ai", "test_state", "test_misuse", "test_fetch", "test_config"])
+                "ask_ai", "test_state", "test_misuse", "test_fetch", "test_config",
+                "test_records"])
             assert not any("need a restart" in line for line in ai.log), ai.log
             assert names(ai) == ["man", "test_echo"]
             assert text_of(call(ai, "test_echo", {"text": "b"})["result"]) == "b"
@@ -18836,7 +18837,8 @@ def check_plugin(binary, up, plugin):
             if len(request["body"]["messages"]) == 1 else (), text="A"))
         with Askai(binary, "-c", path) as ai:
             assert names(ai) == ["ask_ai", "man", "test_echo", "test_state",
-                                 "test_misuse", "test_fetch", "test_config"]
+                                 "test_misuse", "test_fetch", "test_config",
+                                 "test_records"]
             # The kinds with TOOL_LENT can be lent, and those with
             # TOOL_DETACH can run in the background.
             assert ai.listed("policy: built in, without ASKAI_TOKEN")[3:] == [
@@ -18881,7 +18883,7 @@ def check_plugin(binary, up, plugin):
                                                  "timer")], ai.log
             assert ai.listed("role n:")[1:-1] == ["upstream tools  none"], ai.log
             assert ai.listed("warning: no role lists these tools:") == [
-                "man", "test_fetch", "test_config"], ai.log
+                "man", "test_fetch", "test_config", "test_records"], ai.log
 
         # Every refusal names the file and stops askai as it starts.
         with open(f"{d}/text.so", "w") as f:
