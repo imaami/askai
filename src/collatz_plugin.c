@@ -623,6 +623,10 @@ struct collatz_plugin_call {
 	struct loop                *loop;
 	/* Two rows of width + 1 bytes for rows and images, else nullptr. */
 	char                       *rows;
+	/* The digits that collatz_plugin_call_radix() writes, in room for
+	 * digits_room bytes, which grows to the longest number, or nullptr. */
+	unsigned char              *digits;
+	size_t                      digits_room;
 	/* For chains: lengths rows, and the row of a length is the count of
 	 * the chains of that length of each kind. Else nullptr. */
 	uint64_t                  (*chains)[COLLATZ_PLUGIN_CHAIN_KINDS];
@@ -762,6 +766,8 @@ collatz_plugin_call_destroy (struct collatz_plugin_call **p_call)
 	}
 	free(c->rows);
 	c->rows = nullptr;
+	free(c->digits);
+	c->digits = nullptr;
 	free(c->chains);
 	c->chains = nullptr;
 	collatz_tape_fini(c->tape);
@@ -1387,8 +1393,9 @@ collatz_plugin_call_leaves (struct collatz_plugin_call *c)
  * @p base, from 2 to COLLATZ_PLUGIN_BASE, with the digits 0 to 9 and a to
  * z: after 0b in the base 2, after 0 in the base 8 and after 0x in the base
  * 16, as in the notation of n. The limbs are changed if the base is not a
- * power of 2 (mpn_get_str()). If memory for the digits runs out, c->out.e
- * is ENOMEM, and no byte is appended from then on.
+ * power of 2 (mpn_get_str()). The digits are written in c->digits, which
+ * the call keeps for the next number. If memory for them runs out,
+ * c->out.e is ENOMEM, and no byte is appended from then on.
  */
 static void
 collatz_plugin_call_radix (struct collatz_plugin_call *c,
@@ -1417,14 +1424,21 @@ collatz_plugin_call_radix (struct collatz_plugin_call *c,
 	/* mpn_get_str() writes the value of each digit, with zeros before
 	 * the first one, into room for the digits and one byte more. */
 	size_t const room = mpn_sizeinbase(n, limbs, (int)base) + 1;
-	unsigned char *const text = c->out.e ? nullptr : malloc(room);
 
-	if (!text) {
-		if (!c->out.e)
-			c->out.e = ENOMEM;
+	if (c->out.e)
 		return;
+	if (room > c->digits_room) {
+		unsigned char *const grown = realloc(c->digits, room);
+
+		if (!grown) {
+			c->out.e = ENOMEM;
+			return;
+		}
+		c->digits = grown;
+		c->digits_room = room;
 	}
 
+	unsigned char *const text = c->digits;
 	size_t const len = mpn_get_str(text, (int)base, n, limbs);
 	size_t skip = 0;
 
@@ -1433,7 +1447,6 @@ collatz_plugin_call_radix (struct collatz_plugin_call *c,
 	for (size_t i = skip; i < len; ++i)
 		text[i] = (unsigned char)digits[text[i]];
 	collatz_plugin_call_put(c, (char const *)text + skip, len - skip);
-	free(text);
 }
 
 /* Appends the line of the level of the levels of @p c to the output of
