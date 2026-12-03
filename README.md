@@ -2706,7 +2706,10 @@ class of exactly one leaf.
   after the last one for a tail. `-` for the empty word.
 - The class as `0b` and B binary digits: the lowest B bits of each of its
   numbers.
-- b and d of the word in hexadecimal.
+- b and d of the word in hexadecimal. A number of the class of a tail can
+  have more halvings in the last step: the equation above is true for it
+  with the same b and the halvings of that number, while d is that of the
+  least halvings.
 - The exceptions of a `down` leaf in hexadecimal, with a comma between two,
   and `=` after a number n with T^K(n) = n. `-` if the class has none, and
   for an open leaf.
