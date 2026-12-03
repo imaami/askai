@@ -22405,9 +22405,14 @@ def check_pipeline(binary, up, debruijn, bfft, collatz):
                                  step("bfft", action="dec", bits=4096)]) == \
                 "".join(f"0x{x:01024x}\n" for x in whole)
             # number in the base 8 is text, whose lines the next call reads
-            # when collatz ends; rows are no numbers.
+            # when collatz ends, as the pipe has room: those of 3^0 to 3^1999
+            # are many pipes full. rows are no numbers.
             assert ok(ai, calls=[step("collatz", action="number", n=27, steps=3, base=8),
                                  step("bfft", action="rev", bits=8)]) == "0xd8\n0x94\n0xf8\n"
+            assert ok(ai, calls=[step("collatz", action="number", n=1, triple=True,
+                                      steps=2000, base=8),
+                                 step("bfft", action="rev", bits=4096)]) == \
+                "".join(f"0x{int(f'{3 ** k:04096b}'[::-1], 2):01024x}\n" for k in range(2000))
             # The groups of one step are more records than a pipe can hold,
             # and come a part at a time: 150000 groups of one bit, each a line
             # whose first field is the step 0.

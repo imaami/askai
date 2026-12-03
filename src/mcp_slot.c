@@ -55,6 +55,9 @@ struct mcp_link {
 	struct pipe      pipe;
 	struct mcp_slot *writer;  /* the stage that writes the pipe */
 	struct mcp_slot *reader;  /* the stage that reads it */
+	/* The lines of the text output of the writer that are no records of
+	 * the pipe yet, once the writer has ended (mcp_slot_link_feed()). */
+	struct cstr_view rest;
 	uint64_t         waits;   /* MCP_LINK_READER and MCP_LINK_WRITER;
 	                             widened over the padding */
 };
@@ -218,6 +221,36 @@ mcp_slot_flush (struct mcp_slot *slot)
 	return e;
 }
 
+/* Appends the records of the lines of link->rest, the text output of the
+ * stage that wrote the pipe of @p link, until the pipe is full: the reader
+ * takes the rest as it reads (mcp_slot_next()). The pipe ends with the
+ * last line. Wakes the reader if it waits. Returns 0 or the error of
+ * pipe_append().
+ */
+static int
+mcp_slot_link_feed (struct mcp_link *link)
+{
+	int e = 0;
+	while (!e && link->rest.len && !pipe_full(&link->pipe)) {
+		struct cstr_view line = {};
+		if (!cstr_view_cut(&link->rest, '\n', &line)) {
+			line = link->rest;
+			link->rest = (struct cstr_view){};
+		}
+		struct pipe_field fields[MCP_FIELDS];
+		size_t const n = pipe_split(line, fields, MCP_FIELDS);
+		if (n)
+			e = pipe_append(&link->pipe, fields, n);
+	}
+	if (!e && !link->rest.len)
+		link->pipe.ended = 1;
+	if (link->waits & MCP_LINK_READER) {
+		link->waits &= ~MCP_LINK_READER;
+		(void)mcp_slot_ready(link->reader);
+	}
+	return e;
+}
+
 /* Reads the next record of the input of the call in @p slot: stores views
  * of its fields, at most @p max, at @p fields, their number in @p *n and
  * the place of the record in @p *line. Returns 0, EAGAIN if a pipe has no
@@ -233,6 +266,12 @@ mcp_slot_next (struct mcp_slot   *slot,
 	struct mcp_stage *const stage = mcp_slot_stage(slot);
 	struct mcp_link *const in = stage ? stage->in : nullptr;
 	if (in) {
+		/* The text of a writer that has ended becomes records as the
+		 * pipe has room. */
+		int const fed = !in->rest.len || pipe_full(&in->pipe) ? 0
+		              : mcp_slot_link_feed(in);
+		if (fed)
+			return fed;
 		int const e = pipe_take(&in->pipe, fields, max, n);
 		*line = e ? 0 : ++stage->taken;
 		/* A writer that waits for room goes on once half of the pipe is
@@ -421,32 +460,6 @@ mcp_slot_stages_stop (struct mcp_stages *g,
 	}
 }
 
-/* Appends the records of the lines of the text @p text to the pipe of
- * @p link, and wakes its reader if it waits. Returns 0 or the error of
- * pipe_append().
- */
-static int
-mcp_slot_stage_split (struct mcp_link  *link,
-                      struct cstr_view  text)
-{
-	int e = 0;
-	for (struct cstr_view line = {}; !e && text.len; ) {
-		if (!cstr_view_cut(&text, '\n', &line)) {
-			line = text;
-			text = cstr_view(nullptr);
-		}
-		struct pipe_field fields[MCP_FIELDS];
-		size_t const n = pipe_split(line, fields, MCP_FIELDS);
-		if (n)
-			e = pipe_append(&link->pipe, fields, n);
-	}
-	if (link->waits & MCP_LINK_READER) {
-		link->waits &= ~MCP_LINK_READER;
-		(void)mcp_slot_ready(link->reader);
-	}
-	return e;
-}
-
 void
 mcp_slot_stage_end (struct mcp_slot *slot)
 {
@@ -455,9 +468,11 @@ mcp_slot_stage_end (struct mcp_slot *slot)
 	size_t const k = (size_t)(stage - g->stages);
 	int e = flag_how(slot->flags) == FLAG_FAILED ? EIO : 0;
 	/* The text output of a stage that writes a pipe is records of its
-	 * lines, the end of the input of the next stage. */
+	 * lines, the end of the input of the next stage, which go into the
+	 * pipe as it has room. */
 	if (!e && stage->out) {
-		e = mcp_slot_stage_split(stage->out, mcp_slot_output(slot));
+		stage->out->rest = mcp_slot_output(slot);
+		e = mcp_slot_link_feed(stage->out);
 		if (e) {
 			dstr_clear(&slot->answer);
 			slot->lent = (struct cstr_view){};
@@ -465,7 +480,6 @@ mcp_slot_stage_end (struct mcp_slot *slot)
 			(void)cstr_view_store(e == EFBIG ? CSTR_VIEW("The output would be over 16 MiB.")
 			                                 : CSTR_VIEW("Out of memory."), &slot->answer);
 		}
-		stage->out->pipe.ended = 1;
 	}
 	if (e) {
 		/* pipefail: the pipeline fails, and its other stages end. */
