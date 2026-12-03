@@ -238,6 +238,7 @@ bfft_plugin_start (struct mcp_slot    *slot,
                    struct json_object *args)
 {
 	static_assert(JB_UINT_MAX == UINT64_C(18446744073709551614), "the text");
+	static_assert(JB_INT_MIN == -INT64_C(9223372036854775807), "the text");
 	static_assert(TOOL_OUTPUT_MAX == 16U << 20, "the size in the text");
 	if (!slot)
 		return;
@@ -270,9 +271,9 @@ bfft_plugin_start (struct mcp_slot    *slot,
 		? CSTR_VIEW("The input argument must be a string.")
 		: n && !json_object_is_type(n, json_type_string) && !json_object_is_type(n, json_type_int)
 		? CSTR_VIEW("The n argument must be a JSON integer or a string.")
-		: jb_uint(n, 0) > JB_UINT_MAX
-		? CSTR_VIEW("The n argument is a JSON integer over 18446744073709551614. Pass such "
-		            "a number as a string.")
+		: jb_uint(n, 0) > JB_UINT_MAX || jb_int(n, 0) < JB_INT_MIN
+		? CSTR_VIEW("The n argument is a JSON integer over 18446744073709551614 or under "
+		            "-9223372036854775807. Pass such a number as a string.")
 		: cstr_view(nullptr);
 	if (problem.data) {
 		mcp_slot_tell(slot, problem, TOOL_FAILED);

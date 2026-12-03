@@ -334,6 +334,13 @@ jb_uint (struct json_object const *val,
  */
 #define JB_UINT_MAX (UINT64_MAX - 1)
 
+/** The least JSON integer that is the number of the text for certain.
+ *  Without JSON_TOKENER_STRICT, json-c stores every integer under -2^63 as
+ *  -2^63, so that value can be a smaller number of the text. A tool that
+ *  reads a negative argument of any size refuses an integer under this.
+ */
+#define JB_INT_MIN (INT64_MIN + 1)
+
 /** Stores the JSON integer @p val in @p *n and returns 0 if it is from 0 to
  *  @p max. Otherwise returns EINVAL and leaves @p *n unchanged.
  */

@@ -22287,9 +22287,30 @@ def check_bfft(binary, up, bfft):
                 "The input argument must be a string."
             assert refused(ai, action="enc", bits=8, n=[1]) == \
                 "The n argument must be a JSON integer or a string."
-            assert refused(ai, action="enc", bits=64, n=2**64 - 1) == \
-                "The n argument is a JSON integer over 18446744073709551614. Pass " \
-                "such a number as a string."
+            # json-c stores a JSON integer over 2^64 - 1 as 2^64 - 1, and
+            # one under -2^63 as -2^63, in the arguments that an AI writes
+            # (src/jb.h), so the tool refuses those two values.
+            outside = ("The n argument is a JSON integer over 18446744073709551614 or "
+                       "under -9223372036854775807. Pass such a number as a string.")
+            for n in (2**64 - 1, -2**63):
+                assert refused(ai, action="rev", bits=128, n=n) == outside, n
+            for n in (2**64 - 2, 1 - 2**63):
+                assert ok(ai, action="rev", bits=128, n=n) == \
+                    hexa(rev(n % 2**128, 128), 128), n
+            wrote = [('{"action":"rev","bits":128,"n":-18446744073709551616}', outside),
+                     ('{"action":"rev","bits":128,"n":18446744073709551617}', outside),
+                     ('{"action":"rev","bits":128,"n":"-18446744073709551616"}',
+                      hexa(rev(-2**64 % 2**128, 128), 128))]
+            before = up.reply
+            script = [lambda r: (200, turn_stream([(f"c{k}", "bfft", args)
+                                                   for k, (args, _) in enumerate(wrote)]))]
+            up.reply = lambda r: script.pop(0)(r) if script else (200, turn_stream(text="A"))
+            assert ai.ask("Q")["content"][0]["text"] == "A"
+            up.reply = before
+            messages = up.requests[-1]["body"]["messages"]
+            last = max(k for k, m in enumerate(messages) if m["role"] == "assistant")
+            assert [m["content"] for m in unstamped(messages[last + 1:])] == \
+                [text for _, text in wrote], messages
             no_number = ("must be an integer without a + sign: hexadecimal after 0x, "
                          "binary after 0b, octal after 0, else decimal.")
             for n in ("", "+1", "0x", "12a", "1 2"):

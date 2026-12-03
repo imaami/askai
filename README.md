@@ -2824,7 +2824,10 @@ actions:
 
 The number is `n`, a JSON integer or a string in the notation of `seq` of
 `debruijn`. A negative number stands for its two's complement in `bits`
-bits. In place of `n`, `input` is lines that start with a number, such as
+bits. A JSON integer is from -9223372036854775807 to 18446744073709551614:
+in the arguments that an AI writes, json-c stores a smaller integer as
+-2^63 and a larger one as 2^64 - 1, so the tool refuses those two values,
+and a number outside that range is passed as a string. In place of `n`, `input` is lines that start with a number, such as
 the output of `debruijn` or `collatz`: the number of a line is its text up
 to the first space, tab or carriage return, after spaces and tabs, and a
 line without text is skipped. The output is a record of one number for
