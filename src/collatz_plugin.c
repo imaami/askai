@@ -32,8 +32,8 @@
  * - images: for each step the row of the number, two rows with the images
  *   of its groups, the product, and an empty line. Then the number after
  *   the last step.
- * - number: the number of the step first, in the base of the argument
- *   base, 16 by default.
+ * - number: the numbers of the steps of the output, one on a line, in the
+ *   base of the argument base, 16 by default. The default of steps is 1.
  * - profile: a name and a value on a line, for the steps of the output:
  *   the 0 bits that were removed from n, the first step, the number of
  *   steps, whether the last number is 1, the halvings, the sum of every
@@ -55,6 +55,11 @@
  *
  * cylinders and levels compute no sequence: a call contains the argument
  * word in place of a number.
+ *
+ * The lines of table, groups, chains and sweep, and of number in the base
+ * 2, 10 or 16, are records (mcp_slot_emit() of src/mcp.h): askai prints
+ * them as the lines, and in a pipeline the next call reads their numbers
+ * as numbers (src/pipeline.h).
  *
  * The output starts at the step first and ends after steps steps. The
  * steps before first are computed and not printed. The output of cylinders
@@ -125,8 +130,6 @@ enum {
 	 * bits grows to 2 * 3^(k-1) - 1, which is less than 1.59 k + 1 bits
 	 * long. */
 	COLLATZ_PLUGIN_LONGEST = 1 << 17,
-	/* bytes of a line of table or groups, at most */
-	COLLATZ_PLUGIN_LINE    = 384,
 	/* columns of a line of table, at most */
 	COLLATZ_PLUGIN_COLUMNS = 16,
 	/* bytes of the name of a line of profile, with the spaces after it */
@@ -158,8 +161,6 @@ static_assert(COLLATZ_PLUGIN_BITS == 16777216
               && COLLATZ_PLUGIN_LONGEST == 131072
               && JB_UINT_MAX == UINT64_C(18446744073709551614)
               && COLLATZ_PLUGIN_COLUMNS == 16, "the texts of the tool");
-static_assert(COLLATZ_PLUGIN_COLUMNS * (UTIL_DECIMAL + 1)
-              <= COLLATZ_PLUGIN_LINE, "a line of table");
 static_assert(COLLATZ_WORD_STEPS == 2048 && COLLATZ_WORD_BITS == 4096,
               "the texts of the tool");
 /* g tame steps make a number more than 2^(0.3349 g - 0.75) times as large,
@@ -239,7 +240,8 @@ enum : uint32_t {
                                   | A(ABS))                        \
         X(IMAGES,    "images",    A(N) | A(TRIPLE) | A(STEPS)      \
                                   | A(ABS))                        \
-        X(NUMBER,    "number",    A(N) | A(TRIPLE) | A(BASE))      \
+        X(NUMBER,    "number",    A(N) | A(TRIPLE) | A(STEPS)      \
+                                  | A(BASE))                       \
         X(PROFILE,   "profile",   A(N) | A(TRIPLE) | A(STEPS)      \
                                   | A(SPACING))                    \
         X(CHAINS,    "chains",    A(N) | A(TRIPLE) | A(STEPS))     \
@@ -599,6 +601,8 @@ enum collatz_plugin_phase : uint32_t {
 	/* for sweep: the steps of the sequence of each number of the range,
 	 * and the line of each record */
 	COLLATZ_PLUGIN_PHASE_SWEEP,
+	/* for number: appends the number of each step, and multiplies it */
+	COLLATZ_PLUGIN_PHASE_NUMBERS,
 	/* the output is complete */
 	COLLATZ_PLUGIN_PHASE_DONE,
 };
@@ -874,6 +878,20 @@ collatz_plugin_call_parse (struct collatz_plugin_call *c,
 	c->at.limbs = (mp_size_t)len;
 	/* numeral_read() refuses a negative number with EDOM. */
 	return e == EDOM || (!e && !len) ? EINVAL : e;
+}
+
+/* Appends the record of the @p n fields at @p fields to the output of
+ * @p c: askai prints it as a line, or passes it to the next call of a
+ * pipeline (mcp_slot_emit()). An error is stored in c->out.e, as for
+ * collatz_plugin_call_put(), and no record is appended from then on.
+ */
+static void
+collatz_plugin_call_emit (struct collatz_plugin_call *c,
+                          struct pipe_field const    *fields,
+                          size_t                      n)
+{
+	if (!c->out.e)
+		c->out.e = mcp_slot_emit(c->out.slot, fields, n);
 }
 
 /* Puts the bits of the argument @p low below the number of the call
@@ -1170,26 +1188,25 @@ collatz_plugin_call_images (struct collatz_plugin_call *c)
 static void
 collatz_plugin_call_groups (struct collatz_plugin_call *c)
 {
-	static struct cstr_view const none = CSTR_VIEW_INIT("-");
-	char line[COLLATZ_PLUGIN_LINE];
-	char *const end = line + sizeof line - 1;
 	struct collatz_group g = collatz_group(c->n, c->at.limbs,
 	                                       !(c->on & A(TRIPLE)));
 
-	*end = '\n';
 	do {
+		uint64_t const pos = c->at.shift + g.pos;
+		struct cstr_view const mark = g.carried ? CSTR_VIEW("c")
+		                                        : CSTR_VIEW("-");
 		struct cstr_view const event =
-			g.gap ? collatz_plugin_names[g.event] : none;
-		char *at = end - event.len;
+			g.gap ? collatz_plugin_names[g.event] : CSTR_VIEW("-");
+		struct pipe_field const fields[] = {
+			pipe_number(&c->at.t, 1, PIPE_DEC, 0, '\t'),
+			pipe_number(&pos, 1, PIPE_DEC, 0, '\t'),
+			pipe_number(&g.len, 1, PIPE_DEC, 0, '\t'),
+			pipe_text(mark, '\t'),
+			pipe_number(&g.gap, 1, PIPE_DEC, 0, '\t'),
+			pipe_text(event, 0),
+		};
 
-		memcpy(at, event.data, event.len);
-		at = collatz_plugin_field(at, g.gap);
-		*--at = '\t';
-		*--at = "-c"[g.carried];
-		at = collatz_plugin_field(at, g.len);
-		at = collatz_plugin_field(at, c->at.shift + g.pos);
-		at = collatz_plugin_field(at, c->at.t);
-		collatz_plugin_call_put(c, at, (size_t)(end + 1 - at));
+		collatz_plugin_call_emit(c, fields, array_size(fields));
 	} while (collatz_group_next(&g, c->n, c->at.limbs));
 }
 
@@ -1205,18 +1222,16 @@ collatz_plugin_call_table (struct collatz_plugin_call *c,
 		[COLLATZ_PLUGIN_COLUMN_STEP]     = c->at.t,
 		[COLLATZ_PLUGIN_COLUMN_HALVINGS] = low,
 	};
-	char line[COLLATZ_PLUGIN_LINE];
-	char *at = line + sizeof line;
+	struct pipe_field fields[COLLATZ_PLUGIN_COLUMNS];
+	size_t n = 0;
 
 	memcpy(value + COLLATZ_PLUGIN_COLUMN_TALLY, c->s.tally,
 	       sizeof c->s.tally);
-	for (unsigned i = sizeof c->columns; i--; )
-		if (c->columns[i] != COLLATZ_PLUGIN_COLUMN_NONE)
-			at = collatz_plugin_field(at, value[c->columns[i]]);
-
-	/* A newline in place of the tab after the last column. */
-	line[sizeof line - 1] = '\n';
-	collatz_plugin_call_put(c, at, (size_t)(line + sizeof line - at));
+	for (; n < sizeof c->columns
+	       && c->columns[n] != COLLATZ_PLUGIN_COLUMN_NONE; ++n)
+		fields[n] = pipe_number(&value[c->columns[n]], 1, PIPE_DEC, 0,
+		                        '\t');
+	collatz_plugin_call_emit(c, fields, n);
 }
 
 /* Appends the @p limbs limbs at @p n in hexadecimal to the output of
@@ -1832,25 +1847,14 @@ collatz_plugin_call_record (struct collatz_plugin_call *c)
 	if (scan->found++ < c->first)
 		return;
 
-	/* c->m is no product between two sequences: it is the copy that the
-	 * output in decimal changes. */
-	mpn_copyi(c->m, c->copy, c->from.limbs);
-	collatz_plugin_call_radix(c, c->m, c->from.limbs, 10);
-	if (peak) {
-		collatz_plugin_call_put(c, "\t", 1);
-		mpn_copyi(c->m, c->top, scan->top_limbs);
-		collatz_plugin_call_radix(c, c->m, scan->top_limbs, 10);
-		collatz_plugin_call_put(c, "\n", 1);
-		return;
-	}
+	struct pipe_field const fields[] = {
+		pipe_number(c->copy, (size_t)c->from.limbs, PIPE_DEC, 0, '\t'),
+		peak ? pipe_number(c->top, (size_t)scan->top_limbs, PIPE_DEC,
+		                   0, 0)
+		     : pipe_number(&scan->best, 1, PIPE_DEC, 0, 0),
+	};
 
-	char line[UTIL_DECIMAL + 2];
-	char *const end = line + sizeof line - 1;
-	char *at = end - util_decimal(end, scan->best, 0).len;
-
-	*end = '\n';
-	*--at = '\t';
-	collatz_plugin_call_put(c, at, (size_t)(end + 1 - at));
+	collatz_plugin_call_emit(c, fields, array_size(fields));
 }
 
 /* The phase sweep: a step of the sequence of the number in c->copy, or once
@@ -1978,36 +1982,84 @@ collatz_plugin_call_chains (struct collatz_plugin_call *c)
 static void
 collatz_plugin_call_chained (struct collatz_plugin_call *c)
 {
-	static struct cstr_view const kinds[COLLATZ_PLUGIN_CHAIN_KINDS] = {
-		[0]                          = CSTR_VIEW_INIT("bottom\tc\t"),
-		[COLLATZ_PLUGIN_CHAIN_PLAIN] = CSTR_VIEW_INIT("bottom\t-\t"),
-		[COLLATZ_PLUGIN_CHAIN_INNER] = CSTR_VIEW_INIT("inner\tc\t"),
-		[COLLATZ_PLUGIN_CHAIN_INNER | COLLATZ_PLUGIN_CHAIN_PLAIN] =
-			CSTR_VIEW_INIT("inner\t-\t"),
-	};
-	char line[COLLATZ_PLUGIN_LINE];
-	char *const end = line + sizeof line - 1;
+	for (unsigned kind = 0; kind < COLLATZ_PLUGIN_CHAIN_KINDS; ++kind) {
+		struct cstr_view const where =
+			kind & COLLATZ_PLUGIN_CHAIN_INNER ? CSTR_VIEW("inner")
+			                                  : CSTR_VIEW("bottom");
+		struct cstr_view const mark =
+			kind & COLLATZ_PLUGIN_CHAIN_PLAIN ? CSTR_VIEW("-")
+			                                  : CSTR_VIEW("c");
 
-	*end = '\n';
-	for (unsigned kind = 0; kind < COLLATZ_PLUGIN_CHAIN_KINDS; ++kind)
-		for (size_t len = 1; len < c->lengths; ++len) {
-			if (!c->chains[len][kind])
+		for (uint64_t len = 1; len < c->lengths; ++len) {
+			uint64_t const *const count = &c->chains[len][kind];
+
+			if (!*count)
 				continue;
 
-			char *at = end - util_decimal(end, c->chains[len][kind],
-			                              0).len;
+			struct pipe_field const fields[] = {
+				pipe_text(where, '\t'),
+				pipe_text(mark, '\t'),
+				pipe_number(&len, 1, PIPE_DEC, 0, '\t'),
+				pipe_number(count, 1, PIPE_DEC, 0, 0),
+			};
 
-			at = collatz_plugin_field(at, len) - kinds[kind].len;
-			memcpy(at, kinds[kind].data, kinds[kind].len);
-			collatz_plugin_call_put(c, at, (size_t)(end + 1 - at));
+			collatz_plugin_call_emit(c, fields, array_size(fields));
 		}
+	}
+}
+
+/* Appends the number of @p c to the output of @p c in the base of the
+ * call: a record of a number in the base 2, 10 or 16, and else the digits
+ * of collatz_plugin_call_radix(), from a copy in c->m, as the number goes
+ * on to the next step.
+ */
+static void
+collatz_plugin_call_number (struct collatz_plugin_call *c)
+{
+	static uint8_t const forms[] = {
+		[2] = PIPE_0B, [10] = PIPE_DEC, [16] = PIPE_0X,
+	};
+	uint8_t const form = c->base < sizeof forms ? forms[c->base]
+	                                            : PIPE_TEXT;
+
+	if (form != PIPE_TEXT) {
+		struct pipe_field const f =
+			pipe_number(c->n, (size_t)c->at.limbs, form, 0, 0);
+
+		collatz_plugin_call_emit(c, &f, 1);
+		return;
+	}
+	mpn_copyi(c->m, c->n, c->at.limbs);
+	collatz_plugin_call_radix(c, c->m, c->at.limbs, c->base);
+	collatz_plugin_call_put(c, "\n", 1);
+}
+
+/* The phase numbers, for number: appends the number of @p c and multiplies
+ * it, until the step c->end or until the number 1, which is the last
+ * number of the output. Returns 0, or EOVERFLOW or ENOMEM of the next
+ * step.
+ */
+static int
+collatz_plugin_call_numbers (struct collatz_plugin_call *c)
+{
+	if (c->at.t == c->end) {
+		c->phase = COLLATZ_PLUGIN_PHASE_DONE;
+		return 0;
+	}
+	collatz_plugin_call_number(c);
+	if (collatz_plugin_call_one(c)) {
+		c->phase = COLLATZ_PLUGIN_PHASE_DONE;
+		return 0;
+	}
+
+	uint64_t const low = collatz_plugin_call_multiply(c);
+
+	return collatz_plugin_call_advance(c, low);
 }
 
 /* The phase seek: multiplies the number of @p c once, or starts the output
  * at the number of the step first. If the sequence ends before that step,
- * the output starts at the number 1. The output of number is appended
- * here, and the other actions continue in the next phase. Returns 0, or
- * EOVERFLOW.
+ * the output starts at the number 1. Returns 0, or EOVERFLOW.
  */
 static int
 collatz_plugin_call_seek (struct collatz_plugin_call *c)
@@ -2020,9 +2072,7 @@ collatz_plugin_call_seek (struct collatz_plugin_call *c)
 
 	switch (c->action) {
 	case COLLATZ_PLUGIN_NUMBER:
-		collatz_plugin_call_radix(c, c->n, c->at.limbs, c->base);
-		collatz_plugin_call_put(c, "\n", 1);
-		c->phase = COLLATZ_PLUGIN_PHASE_DONE;
+		c->phase = COLLATZ_PLUGIN_PHASE_NUMBERS;
 		break;
 	case COLLATZ_PLUGIN_ROWS:
 	case COLLATZ_PLUGIN_IMAGES:
@@ -2221,15 +2271,17 @@ collatz_plugin_call_fail (struct collatz_plugin_call const *c,
 
 /* Runs a slice of the call @p c: the phases of the call, a step of the
  * sequence at a time, until the output is complete, @p ns nanoseconds are
- * over, or the output of the slice is half of the bytes that a step of the
- * loop can copy. Ends the call with its output, or as failed. Returns
- * true if the call continues: the step() of the kind is queued then.
+ * over, the output of the slice is half of the bytes that a step of the
+ * loop can copy, or the pipe that the call writes into is full. Ends the
+ * call with its output, or as failed. Returns true if the call continues:
+ * the step() of the kind is queued then, or once the pipe has room.
  */
 static bool
 collatz_plugin_call_slice (struct collatz_plugin_call *c,
                            uint64_t                    ns)
 {
 	uint64_t const until = clk_monotonic_ns() + ns;
+	bool full = false;
 	int e = 0;
 
 	do {
@@ -2252,10 +2304,17 @@ collatz_plugin_call_slice (struct collatz_plugin_call *c,
 		case COLLATZ_PLUGIN_PHASE_SWEEP:
 			e = collatz_plugin_call_sweep(c);
 			break;
+		case COLLATZ_PLUGIN_PHASE_NUMBERS:
+			e = collatz_plugin_call_numbers(c);
+			break;
 		case COLLATZ_PLUGIN_PHASE_DONE:
 			break;
 		}
-	} while (!e && !c->out.e && c->phase != COLLATZ_PLUGIN_PHASE_DONE
+		/* A full pipe wakes the call once its reader has taken. */
+		if (!e && !c->out.e && c->phase != COLLATZ_PLUGIN_PHASE_DONE)
+			full = mcp_slot_wait_room(c->out.slot);
+	} while (!e && !c->out.e && !full
+	         && c->phase != COLLATZ_PLUGIN_PHASE_DONE
 	         && clk_monotonic_ns() < until
 	         && loop_room(c->loop, LOOP_COPY) >= LOOP_STEP_COPY / 2);
 
@@ -2271,7 +2330,7 @@ collatz_plugin_call_slice (struct collatz_plugin_call *c,
 		mcp_slot_finish(c->out.slot, 0);
 		return false;
 	}
-	return !mcp_slot_ready(c->out.slot);
+	return full || !mcp_slot_ready(c->out.slot);
 }
 
 /* The step() of the kind: runs the next slice of the call in @p slot. */
@@ -2339,8 +2398,9 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"the images of the groups (groups 0, 2, 4 in the first row; "
 		"groups 1, 3, 5 and the + 1 in the second), the product, and "
 		"an empty line. Then the number after the last step. number: "
-		"the number of step first in the base base, such as 0x1b in "
-		"the default base 16. profile: a name and "
+		"the number of each step on a line, from step first, steps of "
+		"them and 1 by default, in the base base, such as 0x1b in the "
+		"default base 16. profile: a name and "
 		"a value on a line: low (the 0 bits removed from n), first, "
 		"steps, stop (one if the number after the last step is 1, else "
 		"steps), halvings, the sum of each count from bits to extra "
@@ -2444,7 +2504,8 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 	[COLLATZ_PLUGIN_ARG_STEPS] =
 		"{\"type\":\"integer\",\"minimum\":1,"
 		"\"description\":\"The most steps of the output. The default "
-		"is every step to the end of the sequence.\"}",
+		"is every step to the end of the sequence, and 1 for "
+		"number.\"}",
 	[COLLATZ_PLUGIN_ARG_COUNT] =
 		"{\"type\":\"integer\",\"minimum\":1,"
 		"\"description\":\"For cylinders and levels: the most lines of "
@@ -2543,7 +2604,10 @@ collatz_plugin_definition (void const *service)
 		"a carry gap. Pass the number as n, or pass bits for a "
 		"pseudorandom number. A call fails at a number that is over "
 		"131072 bits and over twice as long as the number of the call. "
-		"The output is the result alone.\","
+		"The output is the result alone. In a pipeline, the next call "
+		"reads the numbers of number, table, groups, chains and sweep "
+		"as numbers: number with steps gives the numbers of the "
+		"sequence. The lines of the other actions are text.\","
 		"\"annotations\":{\"readOnlyHint\":true,"
 		"\"openWorldHint\":false}}");
 
@@ -2686,12 +2750,14 @@ collatz_plugin_start (struct mcp_slot    *slot,
 
 	/* The output is at most most steps from the step first, or for
 	 * cylinders at most most leaves from the leaf first. A sequence
-	 * without + 1 never ends, so the default of steps is 1. */
+	 * without + 1 never ends, so the default of steps is 1, as it is for
+	 * number. */
 	enum collatz_plugin_arg const count = sequence
 	                                      ? COLLATZ_PLUGIN_ARG_STEPS
 	                                      : COLLATZ_PLUGIN_ARG_COUNT;
 	uint64_t first = 0;
-	uint64_t most = on & A(TRIPLE) ? 1 : UINT64_MAX;
+	uint64_t most = on & A(TRIPLE) || action == COLLATZ_PLUGIN_NUMBER
+	                ? 1 : UINT64_MAX;
 
 	if (seen >> count & 1)
 		most = jb_count(of[count], JB_UINT_MAX);

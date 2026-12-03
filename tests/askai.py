@@ -21166,6 +21166,19 @@ def collatz_binary(text):
     return digits
 
 
+def collatz_numbers(n, steps):
+    """The numbers of the first @p steps steps of the sequence of the odd
+    number @p n, or of all its steps and the number 1 if it ends before."""
+    numbers = []
+    while len(numbers) < steps:
+        numbers.append(n)
+        if n == 1:
+            break
+        n = 3 * n + 1
+        n >>= (n & -n).bit_length() - 1
+    return numbers
+
+
 def collatz_halvings(n, steps):
     """The halvings of the first @p steps steps of the sequence of the odd
     number @p n, and the number after them."""
@@ -21364,7 +21377,7 @@ def check_collatz(binary, up, collatz):
                 "groups": ways("steps", "abs"),
                 "rows": ways("steps", "abs"),
                 "images": ways("steps", "abs"),
-                "number": ways("base"),
+                "number": ways("steps", "base"),
                 "profile": ways("steps", "spacing"),
                 "chains": ways("steps"),
                 "sweep": [["n", "low", "first", "count", "spacing", "stat", "offset"],
@@ -21515,6 +21528,19 @@ def check_collatz(binary, up, collatz):
             assert ok(ai, action="number", n=(1 << 64) - 2) == "0x7" + "f" * 15 + "\n"
             assert ok(ai, action="number", n=str((1 << 64) - 1)) == "0x" + "f" * 16 + "\n"
             assert ok(ai, action="number", n=str(3 ** 300)) == f"{3 ** 300:#x}\n"
+            # number with steps: the number of each step on a line, and the
+            # number 1 last if the sequence ends before the last step.
+            assert ok(ai, action="number", n=27, steps=5) == "0x1b\n0x29\n0x1f\n0x2f\n0x47\n"
+            whole = collatz_numbers(27, 200)
+            assert len(whole) == 42 and whole[-1] == 1
+            assert ok(ai, action="number", n=27, steps=200) == \
+                "".join(f"{x:#x}\n" for x in whole)
+            assert ok(ai, action="number", n=27, first=39, steps=9) == \
+                "".join(f"{x:#x}\n" for x in whole[39:])
+            for base, want in ((10, "27\n41\n31\n"), (2, "0b11011\n0b101001\n0b11111\n"),
+                               (8, "033\n051\n037\n"), (36, "r\n15\nv\n")):
+                assert ok(ai, action="number", n=27, steps=3, base=base) == want, base
+            assert ok(ai, action="number", n=1, triple=True, steps=4) == "0x1\n0x3\n0x9\n0x1b\n"
 
             # The binary notation: a digit or digits in parentheses, ^ and a
             # count after either for that many copies, and spaces between
@@ -22365,6 +22391,23 @@ def check_pipeline(binary, up, debruijn, bfft, collatz):
             assert ok(ai, calls=[step("collatz", action="sweep", n=1, count=20),
                                  step("bfft", action="rev", bits=16)]) == \
                 "0x8000\n0xc000\n0xe000\n0x9000\n0x9800\n0xd800\n"
+            # collatz writes the numbers of number as records, which bfft reads
+            # as numbers. The numbers of a sequence of 2000-bit numbers are
+            # pipes full many times over, so the stages wait for each other.
+            whole = collatz_numbers(collatz_random(2000, 7), 9000)
+            assert len(whole) == 4594 and whole[-1] == 1 and max(whole).bit_length() <= 4096
+            assert ok(ai, calls=[step("collatz", action="number", bits=2000, seed=7,
+                                      steps=9000),
+                                 step("bfft", action="enc", bits=4096),
+                                 step("bfft", action="dec", bits=4096)]) == \
+                "".join(f"0x{x:01024x}\n" for x in whole)
+            # number in the base 8 is text, whose lines the next call reads
+            # when collatz ends; rows are no numbers.
+            assert ok(ai, calls=[step("collatz", action="number", n=27, steps=3, base=8),
+                                 step("bfft", action="rev", bits=8)]) == "0xd8\n0x94\n0xf8\n"
+            assert refused(ai, calls=[step("collatz", action="rows", n=27, steps=2),
+                                      step("bfft", action="enc", bits=16)]).startswith(
+                "Call 2 (bfft) failed: The number of line 1 of input must be an integer")
 
             # A call that fails ends the pipeline with its text.
             assert refused(ai, calls=[step("bfft", action="enc", bits=8, n=300), reenc]) == \

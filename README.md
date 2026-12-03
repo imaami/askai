@@ -1655,8 +1655,10 @@ it is needed:
   `input` of a direct call, are split into records of text fields, one
   for each run of bytes that are no space or tab. A tool reads the number
   of such a field when it needs it.
-- A tool that writes text, such as `collatz`, gives the records of its
-  lines when it ends.
+- A tool that writes text, such as `collatz` for `rows`, gives the records
+  of its lines when it ends. `collatz` writes records for `number`,
+  `table`, `groups`, `chains` and `sweep`, so its numbers pass as numbers:
+  `number` with `steps` gives the numbers of a sequence to the next call.
 
 A pipe holds 64 KiB of records. A call that has filled its pipe waits
 until the next call has taken half of it, and a call that has taken every
@@ -2481,10 +2483,12 @@ removed before step 0. With `bits` in place of `n`, the number is a
 pseudorandom odd number of `bits` bits, from 1 to 16777216. The same `bits`,
 `seed` and `runs` are the same number in every call. `seed` is 0 by default.
 With `runs:true`, the number is long runs of 1 bits and of 0 bits in turn.
-`action:"number"` prints the number, so that another program can read it.
-It prints it in the base `base`, from 2 to 36 and 16 by default, with the
+`action:"number"` prints the number of each step, one on a line, so that
+another program can read them: `steps` numbers from the step `first`, one
+by default, and the number 1 last if the sequence ends before. It prints
+them in the base `base`, from 2 to 36 and 16 by default, with the
 digits 0 to 9 and a to z: after `0b` in the base 2, `0` in the base 8 and
-`0x` in the base 16, so that the output in the bases 2, 8, 10 and 16 is a
+`0x` in the base 16, so that each line in the bases 2, 8, 10 and 16 is a
 number for `n`. In the base 6, a digit of 3n depends only on that digit of
 n and the digit below it: no carry passes more than one digit.
 
@@ -2509,7 +2513,7 @@ The output of an action is its result alone, as the output of a calculator:
 | `groups` | a line for each group of the number of each step: the step, the position of the lowest bit, the length, `c` if a carry enters the group and `-` if none does, the gap above the group, and the event at the gap or `-` at the top group, with a tab between two |
 | `rows` | the number of each step in binary, and then the number after the last step; the highest 0 bit of a gap is printed as `t` for a touch and as `c` for a carry |
 | `images` | for each step the row of the number, two rows with the images of the groups, the product, and an empty line; then the number after the last step |
-| `number` | the number of the step `first` in the base `base`, 16 by default, such as `0x1b` |
+| `number` | the number of each step from `first`, `steps` of them and one by default, in the base `base`, 16 by default, such as `0x1b` |
 | `profile` | a name and a value on a line, for the steps of the output: `low`, `first`, `steps`, `stop`, `halvings`, the sum of each count, `start_bits`, `start_ones`, `start_groups`, `end_bits`, `end_ones`, `end_groups`, `peak_bits`, `peak_step`, `descent`, `tame` and `protected` |
 | `chains` | a line for each kind and length of a chain in the numbers of the steps: `bottom` or `inner`, `c` if a carry enters the chain and `-` if none does, the length, and the count of those chains, with a tab between two |
 | `sweep` | a line for each record of `stat` over `count` odd numbers from `n` on: the number and its value, with a tab between them |
