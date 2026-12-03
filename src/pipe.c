@@ -10,6 +10,7 @@
 
 #include "dstr.h"
 #include "pipe.h"
+#include "util.h"
 
 /* The words of the payload of the field @p f. */
 static size_t
@@ -169,15 +170,38 @@ pipe_print (struct pipe_field const *fields,
             size_t                   n,
             struct dstr             *out)
 {
+	/* The fields go into line, which goes into out when the record ends:
+	 * a record of short fields is one append. A field that does not fit,
+	 * or a number of more than one limb or with a prefix, goes into out
+	 * after what line holds. line keeps a byte for each separator. */
+	char line[256];
+	size_t fill = 0;
 	for (size_t i = 0; i < n; ++i) {
 		struct pipe_field const *const f = &fields[i];
 		if (!pipe_valid(f))
 			return EINVAL;
-		int const e = f->form != PIPE_TEXT ? pipe_print_number(f, out)
-		            : dstr_cat_n(out, f->text, f->len) ? 0 : ENOMEM;
+		size_t const room = sizeof line - 1 - fill;
+		if (f->form == PIPE_DEC && f->len <= 1 && room >= UTIL_DECIMAL) {
+			char digits[UTIL_DECIMAL];
+			struct cstr_view const v =
+				util_decimal(digits + sizeof digits, f->len ? f->limbs[0] : 0, 0);
+			memcpy(line + fill, v.data, v.len);
+			fill += v.len;
+		} else if (f->form == PIPE_TEXT && f->len <= room) {
+			if (f->len)
+				memcpy(line + fill, f->text, f->len);
+			fill += f->len;
+		} else {
+			int const e = !dstr_cat_n(out, line, fill) ? ENOMEM
+			            : f->form != PIPE_TEXT ? pipe_print_number(f, out)
+			            : dstr_cat_n(out, f->text, f->len) ? 0 : ENOMEM;
+			if (e)
+				return e;
+			fill = 0;
+		}
 		char const end = i + 1 < n ? (char)f->sep : '\n';
-		if (e || (end && !dstr_cat_n(out, &end, 1)))
-			return ENOMEM;
+		if (end)
+			line[fill++] = end;
 	}
-	return 0;
+	return dstr_cat_n(out, line, fill) ? 0 : ENOMEM;
 }
