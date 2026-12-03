@@ -40,6 +40,9 @@ struct mcp_slot_io {
 	                               reuse */
 	struct json_object *input;  /* the string of the argument input, or
 	                               nullptr */
+	struct dstr         copy;   /* a copy of the string of input, in
+	                               place of input, once the call can
+	                               move to another loop */
 	size_t              at;     /* the bytes of input that are read */
 	uint64_t            line;   /* the lines of input that are read */
 };
@@ -123,7 +126,7 @@ mcp_slot_io (struct mcp_slot *slot)
 	if (!slot->io) {
 		slot->io = malloc(sizeof *slot->io);
 		if (slot->io)
-			*slot->io = (struct mcp_slot_io){ .text = DSTR_INIT };
+			*slot->io = (struct mcp_slot_io){ .text = DSTR_INIT, .copy = DSTR_INIT };
 	}
 	return slot->io;
 }
@@ -141,8 +144,25 @@ mcp_slot_open (struct mcp_slot    *slot,
 	/* askai frees the arguments with jb_reaper_add(), which only drops
 	 * its reference to a string, so this reference keeps the string. */
 	json_object_put(io->input);
-	*io = (struct mcp_slot_io){ .text = io->text, .input = json_object_get(input) };
+	*io = (struct mcp_slot_io){
+		.text = io->text, .input = json_object_get(input), .copy = io->copy,
+	};
 	dstr_clear(&io->text);
+	dstr_clear(&io->copy);
+	return 0;
+}
+
+int
+mcp_slot_detach (struct mcp_slot *slot)
+{
+	struct mcp_slot_io *const io = slot->io;
+	if (!io || !io->input)
+		return 0;
+	struct cstr_view const text = jb_view(io->input);
+	if (text.len && !dstr_cat_n(&io->copy, text.data, text.len))
+		return ENOMEM;
+	json_object_put(io->input);
+	io->input = nullptr;
 	return 0;
 }
 
@@ -154,6 +174,7 @@ mcp_slot_shut (struct mcp_slot *slot)
 		return;
 	json_object_put(io->input);
 	dstr_cleanup(&io->text);
+	dstr_cleanup(&io->copy);
 	free(io);
 	slot->io = nullptr;
 }
@@ -285,9 +306,9 @@ mcp_slot_next (struct mcp_slot   *slot,
 		return e;
 	}
 	struct mcp_slot_io *const io = slot->io;
-	if (!io || !io->input)
+	if (!io)
 		return ENODATA;
-	struct cstr_view const text = jb_view(io->input);
+	struct cstr_view const text = io->input ? jb_view(io->input) : cstr_view_dstr(&io->copy);
 	while (io->at < text.len) {
 		struct cstr_view rest = cstr_view_slice(text, io->at, SIZE_MAX);
 		if (cstr_view_cut(&rest, '\n', &rest))

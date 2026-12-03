@@ -368,8 +368,8 @@ plugin_loaded_definition (struct plugin_loaded const *loaded,
  * dest->plugin. dest->n_tools is the number of tools that its manifest
  * names: those kinds of the plugin must have definition() and start(), and
  * the kinds after them must have neither. The flags of every kind must be
- * among TOOL_FLAGS. Returns 0, ENOMEM, or EINVAL with the reason in the
- * len bytes at why.
+ * among TOOL_FLAGS, without TOOL_AWAY in a plugin with instances. Returns
+ * 0, ENOMEM, or EINVAL with the reason in the len bytes at why.
  */
 static int
 plugin_loaded_load (struct plugin_loaded *dest,
@@ -407,6 +407,11 @@ plugin_loaded_load (struct plugin_loaded *dest,
 			                   "askai_plugin has flags that tool.h does not "
 			                   "define for plugins: %#" PRIx64, i,
 			                   kind->flags & ~TOOL_FLAGS);
+		if (kind->flags & TOOL_AWAY && p->instance_init)
+			return util_refuse(why, len, "kind %" PRIu32 " of its "
+			                   "askai_plugin can run on any loop "
+			                   "(TOOL_AWAY), but the plugin has instances, "
+			                   "which are those of one loop", i);
 	}
 	return 0;
 }

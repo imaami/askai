@@ -25,11 +25,13 @@
 #include "util.h"
 
 struct json_object;
+struct mcp_away;
 struct mcp_req;
 struct mcp_slot_io;
 struct mcp_stages;
 struct member;
 struct seen_read;
+struct task_pool;
 struct web_wait;
 
 /* Whose a slot's call is, which says where its output goes. */
@@ -38,6 +40,8 @@ enum mcp_role : uint8_t {
 	ROLE_TURN,   /* one of a turn's calls, whose result a turn takes */
 	ROLE_JOB,    /* a job a turn started in the background */
 	ROLE_STAGE,  /* a stage of a pipeline (mcp_slot_stages()) */
+	ROLE_AWAY,   /* the stand-in of a call whose step runs on another loop,
+	                which has no request (src/mcp_away.h) */
 };
 
 /* A tool call that a request runs. It is the client's call or a call of a
@@ -93,6 +97,9 @@ struct mcp_slot {
 	struct mcp_stages   *stages;   /* the stages of the pipeline that it
 	                                  runs (mcp_slot_stages()), if any,
 	                                  which mcp_slot_drop() frees */
+	struct mcp_away     *away;     /* the stand-in that runs the call's
+	                                  steps on idle loops, from its first
+	                                  move to its drop (src/mcp_away.h) */
 	struct seen_read    *read;     /* the lines of a file that its output
 	                                  shows, for the ring of the calls
 	                                  (mcp_slot_source()), if any */
@@ -176,6 +183,24 @@ mcp_slot_open (struct mcp_slot    *slot,
  */
 extern void
 mcp_slot_shut (struct mcp_slot *slot);
+
+/** Returns the kind of the tool of the call in @p slot (src/mcp.c). */
+extern struct tool_kind const *
+mcp_slot_kind (struct mcp_slot const *slot);
+
+/** Returns the pool of the tasks of the client loops, of the request of the
+ *  call in @p slot (src/mcp.c).
+ */
+extern struct task_pool *
+mcp_slot_tasks (struct mcp_slot const *slot);
+
+/** Makes the input of the call in @p slot its own: copies the string of
+ *  its argument input and lets go of the string, whose reference count no
+ *  other thread may change, so that another loop can read and free the
+ *  input (src/mcp_away.h). Returns 0 or ENOMEM.
+ */
+extern int
+mcp_slot_detach (struct mcp_slot *slot);
 
 /** Writes the records that mcp_slot_emit() printed for the call in @p slot
  *  and has not written yet to its output, with mcp_slot_append(). Returns

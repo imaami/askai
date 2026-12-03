@@ -39,12 +39,17 @@ enum tool_flag : uint64_t {
 	                              start() takes with mcp_slot_offset() */
 	TOOL_DETACH = 1U << 2U,  /**< a turn may run it in the background */
 	TOOL_STREAM = 1U << 3U,  /**< parking opens the event stream */
+	/** The steps of a call can run on an idle loop (src/mcp_away.h): the
+	 *  plugin has no instances, and step() uses the slot that it gets and
+	 *  the loop of mcp_slot_loop() then, not a slot or a loop that the call
+	 *  kept from before. */
+	TOOL_AWAY   = 1U << 4U,
 
 	/** The flags that a kind of a loaded plugin can set. plugin.c refuses
 	 *  a loaded plugin with a kind that sets another flag. Only the kinds
 	 *  built into askai can set the flags after TOOL_FLAGS.
 	 */
-	TOOL_FLAGS  = TOOL_LENT | TOOL_PAGED | TOOL_DETACH | TOOL_STREAM,
+	TOOL_FLAGS  = TOOL_LENT | TOOL_PAGED | TOOL_DETACH | TOOL_STREAM | TOOL_AWAY,
 
 	/** The calls of the tool run alone. A turn's call of such a tool
 	 *  starts after the results of all earlier calls are written. Later

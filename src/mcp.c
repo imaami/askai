@@ -102,6 +102,7 @@
 #include "loop.h"
 #include "manual.h"
 #include "mcp.h"
+#include "mcp_away.h"
 #include "mcp_slot.h"
 #include "member.h"
 #include "metrics.h"
@@ -1228,6 +1229,18 @@ mcp_slot_tool (struct mcp_slot const *slot)
 	return mcp_static_tool(slot->req->mcp->st, slot->tool);
 }
 
+struct tool_kind const *
+mcp_slot_kind (struct mcp_slot const *slot)
+{
+	return mcp_slot_tool(slot)->kind;
+}
+
+struct task_pool *
+mcp_slot_tasks (struct mcp_slot const *slot)
+{
+	return slot->req->mcp->st->tasks;
+}
+
 /* The attributes of a tool of a plugin that askai loaded from a file. The
  * flags of its kind decide whether the turns are lent it. The turns'
  * metrics count the calls of all such tools in one row. The trace shows
@@ -1448,6 +1461,7 @@ mcp_slot_release (struct mcp_slot *slot)
 			    "drop()", tool->name.data);
 	}
 	slot->own = nullptr;
+	mcp_away_drop(slot);
 	web_wait_leave(&slot->web);
 	instance_table_put(&slot->req->mcp->instances, &slot->inst);
 	slot->lent = (struct cstr_view){};
@@ -3409,6 +3423,8 @@ mcp_slot_config (struct mcp_slot const *slot)
 {
 	if (!slot)
 		return nullptr;
+	if (slot->role == ROLE_AWAY)
+		return mcp_away_config(slot);
 	struct plugin_loaded const *loaded = mcp_slot_loaded(slot);
 	return loaded ? loaded->config : nullptr;
 }
@@ -3416,13 +3432,15 @@ mcp_slot_config (struct mcp_slot const *slot)
 struct loop *
 mcp_slot_loop (struct mcp_slot const *slot)
 {
-	return slot ? slot->req->mcp->loop : nullptr;
+	return !slot ? nullptr : slot->role == ROLE_AWAY ? mcp_away_loop(slot)
+	                                                 : slot->req->mcp->loop;
 }
 
 uint64_t
 mcp_slot_principal (struct mcp_slot const *slot)
 {
-	return slot ? slot->req->principal : 0;
+	return !slot ? 0 : slot->role == ROLE_AWAY ? mcp_away_principal(slot)
+	                                           : slot->req->principal;
 }
 
 struct ledger *
@@ -3484,6 +3502,8 @@ mcp_slot_tell (struct mcp_slot  *slot,
 	int e = !text.data && text.len ? EFAULT : mcp_slot_live(slot, flags, TOOL_FAILED);
 	if (e)
 		return e;
+	if (slot->role == ROLE_AWAY)
+		return mcp_away_end(slot, MCP_AWAY_TOLD, flags, text, 0);
 	mcp_slot_told(slot, text, flags);
 	return 0;
 }
@@ -3497,9 +3517,16 @@ mcp_slot_tellf (struct mcp_slot *slot,
 	int const e = !fmt ? EFAULT : mcp_slot_live(slot, flags, TOOL_FAILED);
 	if (e)
 		return e;
-	struct mcp *mcp = slot->req->mcp;
 	va_list ap;
 	va_start(ap, fmt);
+	if (slot->role == ROLE_AWAY) {
+		/* The told text of the loop is the home loop's. */
+		char text[TOOL_TELL_MAX];
+		size_t const len = util_vformat(text, sizeof text, fmt, ap);
+		va_end(ap);
+		return mcp_away_end(slot, MCP_AWAY_TOLD, flags, cstr_view_n(text, len), 0);
+	}
+	struct mcp *mcp = slot->req->mcp;
 	size_t const len = util_vformat(mcp->told, sizeof mcp->told, fmt, ap);
 	va_end(ap);
 	mcp_slot_told(slot, cstr_view_n(mcp->told, len), flags);
@@ -3521,6 +3548,8 @@ mcp_slot_finish (struct mcp_slot *slot,
 	int e = mcp_slot_live(slot, flags, TOOL_FAILED);
 	if (e)
 		return e;
+	if (slot->role == ROLE_AWAY)
+		return mcp_away_end(slot, MCP_AWAY_FINISHED, flags, cstr_view(nullptr), 0);
 	/* The output ends with the records that mcp_slot_emit() printed. */
 	e = mcp_slot_flush(slot);
 	if (e == EFBIG)
@@ -3539,6 +3568,8 @@ mcp_slot_fail (struct mcp_slot *slot,
 	int const refused = mcp_slot_live(slot, 0, 0);
 	if (refused)
 		return refused;
+	if (slot->role == ROLE_AWAY)
+		return mcp_away_end(slot, MCP_AWAY_FAILED, 0, cstr_view(nullptr), e);
 	mcp_slot_end(slot, FLAG_COMPLETED);
 	mcp_req_fail(slot->req, e);
 	return 0;
@@ -3588,7 +3619,8 @@ mcp_slot_append (struct mcp_slot  *slot,
 		return e;
 	struct dstr *answer = &slot->answer;
 	size_t had = dstr_len(answer);
-	if (text.len > TOOL_OUTPUT_MAX - had)
+	size_t const max = slot->role == ROLE_AWAY ? mcp_away_room(slot) : TOOL_OUTPUT_MAX;
+	if (text.len > max - had)
 		return EFBIG;
 	/* Valid UTF-8 at the start of the text is copied at once, and the rest
 	 * a chunk at a time, mended by jb_mend(). With TOOL_MORE, an incomplete
@@ -3610,7 +3642,7 @@ mcp_slot_append (struct mcp_slot  *slot,
 		(void)dstr_erase(answer, had, SIZE_MAX);
 		return ENOMEM;
 	}
-	loop_work(slot->req->mcp->loop, LOOP_COPY, i);
+	loop_work(mcp_slot_loop(slot), LOOP_COPY, i);
 	*taken = i;
 	return 0;
 }
@@ -3752,7 +3784,7 @@ int
 mcp_slot_park (struct mcp_slot *slot)
 {
 	int e = mcp_slot_live(slot, 0, 0);
-	if (e)
+	if (e || slot->role == ROLE_AWAY)
 		return e;
 	struct mcp_req *req = slot->req;
 	if (mcp_slot_tool(slot)->kind->flags & TOOL_STREAM &&
@@ -3773,6 +3805,10 @@ mcp_slot_ready (struct mcp_slot *slot)
 	int e = mcp_slot_live(slot, 0, 0);
 	if (e)
 		return e;
+	if (slot->role == ROLE_AWAY) {
+		mcp_away_again(slot);
+		return 0;
+	}
 	if (!mcp_slot_tool(slot)->kind->step) {
 		(void)mcp_slot_tell(slot, CSTR_VIEW("The tool cannot continue the call. The tool "
 		                                    "defines no step function."), TOOL_FAILED);
@@ -3790,6 +3826,8 @@ mcp_slot_name (struct mcp_slot *slot,
 		return EFAULT;
 	*who = handle(0);
 	int e = mcp_slot_live(slot, 0, 0);
+	if (!e && slot->role == ROLE_AWAY)
+		e = EINVAL;
 	if (!e && !slot->call.bits)
 		e = loop_handle(slot->req->mcp->loop, slot, HANDLE_SLOT, &slot->call);
 	if (!e)
@@ -3853,8 +3891,8 @@ mcp_slot_fetch (struct mcp_slot          *slot,
 {
 	int e = !request || !request->url || (!request->body.data && request->body.len)
 	      ? EFAULT : mcp_slot_live(slot, 0, 0);
-	if (e)
-		return e;
+	if (e || slot->role == ROLE_AWAY)
+		return e ? e : EINVAL;
 	struct cstr_view url = cstr_view_n(request->url, strnlen(request->url, WEB_URL_MAX + 1));
 	char const *accept = request->accept;
 	size_t accept_len = 0;
@@ -6658,7 +6696,10 @@ mcp_slot_step (struct loop      *loop,
 {
 	(void)loop;
 	struct mcp_slot *slot = container_of(step, struct mcp_slot, step);
-	mcp_slot_tool(slot)->kind->step(slot);
+	/* The step of a call that can run on an idle loop runs there, if a
+	 * loop is idle (src/mcp_away.h). */
+	if (!mcp_away_move(slot))
+		mcp_slot_tool(slot)->kind->step(slot);
 }
 
 /* Replaces the conversation of @p req after the prompt: lets go of the
