@@ -2687,8 +2687,12 @@ Their last records are:
 
 `cylinders` is about the numbers whose sequence starts with a word. A word
 is the halvings of the first steps of a sequence: the sequence of 27 starts
-with the word 1, 2, 1. With K the steps of a word and A the sum of its
-halvings, every number n whose sequence starts with the word has
+with the word 1, 2, 1. Here a sequence does not end at 1: the step of 1
+has 2 halvings and gives 1 again, for `cylinders` and `levels`. So the
+sequence of 5, which is one step of 4 halvings to 1 for `table`, has the
+halvings 4, 2, 2 and so on, and starts with the word 4, 2. With K the steps
+of a word and A the sum of its halvings, every number n whose sequence
+starts with the word has
 
 ```
 2^A T^K(n) = 3^K n + b
