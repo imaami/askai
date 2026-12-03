@@ -129,9 +129,12 @@ pipeline_check (struct mcp_slot    *slot,
 		               k ? "the output of the call before" : "the input of the pipeline");
 		return EINVAL;
 	}
+	/* The test is for the key, so that a member whose value is null counts
+	 * too: json-c stores null as nullptr, which jb_get() also returns for a
+	 * missing member. */
 	for (size_t i = 0; i < 2; ++i) {
 		char const *const key = i ? "offset" : "input";
-		if (jb_get(of[1], key)) {
+		if (json_object_object_get_ex(of[1], key, nullptr)) {
 			mcp_slot_tellf(slot, TOOL_FAILED, "The arguments of call %zu contain %s, which "
 			               "the pipeline sets.", k + 1, key);
 			return EINVAL;

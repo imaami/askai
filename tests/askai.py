@@ -22842,7 +22842,13 @@ def check_pipeline(binary, up, debruijn, bfft, collatz):
                     ({"calls": [ordered, step("bfft", action="enc", bits=8, input="1")]},
                      "The arguments of call 2 contain input, which the pipeline sets."),
                     ({"calls": [step("debruijn", action="rank", seq="0x17", offset=1), reenc]},
-                     "The arguments of call 1 contain offset, which the pipeline sets.")):
+                     "The arguments of call 1 contain offset, which the pipeline sets."),
+                    # A member whose value is null is in the arguments too.
+                    ({"calls": [step("bfft", action="rev", bits=8, input=None),
+                                step("bfft", action="rev", bits=8)], "input": "27"},
+                     "The arguments of call 1 contain input, which the pipeline sets."),
+                    ({"calls": [ordered, step("bfft", action="enc", bits=8, offset=None)]},
+                     "The arguments of call 2 contain offset, which the pipeline sets.")):
                 assert refused(ai, **arguments) == text, (arguments, refused(ai, **arguments))
 
             # A pipeline as a client's job.
