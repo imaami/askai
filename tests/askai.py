@@ -5926,6 +5926,8 @@ def check_configuration(binary, up, godbolt):
         url = '"upstream": {"url": "%s"}' % up.url()
         for text, message in (
                 ('{%s, "bogus": 1}' % url, f"{path}: unknown member bogus"),
+                ('{%s, "plugins": [{"path": null}]}' % url,
+                 f"{path}: plugins: the member path of a plugin is null"),
                 ('{%s, "config": "x"}' % url, "unknown member config"),
                 ('{%s, "service": {"help": true}}' % url, "service: unknown member help"),
                 ('{%s, "loops": 1}' % url, f"{path}: loops must be in service"),
@@ -9947,6 +9949,8 @@ def check_git(binary, up):
                     (["x"], "Tool arguments must be an object."),
                     ({"repo": "proj", "command": "log", "x": 1},
                      "x is not an argument of the git tool."),
+                    ({"repo": None, "command": "log"},
+                     "The repo argument is null. Leave it out, or give it a value."),
                     ({"repo": "nope", "command": "log"},
                      "The repo argument must be proj or other."),
                     ({"repo": "proj", "command": "log", "options": ["--output=/x"]},
@@ -9978,7 +9982,7 @@ def check_git(binary, up):
                     ({"repo": "proj", "command": "log", "options": "--all"},
                      "The options argument must be an array of at most 16 strings."),
                     ({"repo": "proj", "command": "log", "options": None},
-                     "The options argument must be an array of at most 16 strings."),
+                     "The options argument is null. Leave it out, or give it a value."),
                     ({"repo": "proj", "command": "log", "paths": ["a.txt"] * 33},
                      "The paths argument can contain at most 32 entries, not 33."),
                     ({"repo": "proj", "command": "log", "options": ["-n3", 3]},
@@ -9986,7 +9990,7 @@ def check_git(binary, up):
                     ({"repo": "proj", "command": "log", "help": "yes"},
                      "The help argument must be a boolean."),
                     ({"repo": "proj", "command": "log", "help": None},
-                     "The help argument must be a boolean."),
+                     "The help argument is null. Leave it out, or give it a value."),
                     ({"repo": "proj", "command": "grep", "help": True, "offset": -1},
                      "The offset argument must be a whole number of bytes, 0 or more."),
                     ({"repo": "proj", "command": "log", "revisions": ["a\u0000b"]},
@@ -11708,6 +11712,7 @@ def check_code(binary, up):
                        "ref or HEAD reaches. Give a file as commit:path, not as a blob hash.")
             for arguments, text in (
                     ({**outline, "bogus": 1}, "bogus is not an argument of the code tool."),
+                    ({**outline, "repo": None}, "The repo argument is null. Leave it out, or give it a value."),
                     ({**outline, "repo": "nope"}, "The repo argument must be proj or lib."),
                     ({"action": "outline", "path": "a.c"},
                      "The repo argument must be proj or lib."),
@@ -19004,7 +19009,7 @@ def check_plugin(binary, up, plugin):
                 ([{"path": plugin, "options": 5}], f"{path}: plugins: the "
                  "member options of a plugin is not an object"),
                 ([{"path": plugin, "options": None}], f"{path}: plugins: the "
-                 "member options of a plugin is not an object"),
+                 "member options of a plugin is null"),
                 ([{"path": plugin, "name": "x"}], f"{path}: plugins: unknown "
                  "member of a plugin: name"),
                 ([{"options": {}}], f"{path}: plugins: a plugin has no member "
@@ -20697,11 +20702,13 @@ def check_debruijn(binary, up, debruijn):
                     ({"action": "windows", "addr": "0", "rank": 0}, twice("windows")),
                     ({"action": "cycles", "seq": "0x17", "addr": "0", "rank": 0, "rot": 0},
                      twice("cycles")),
-                    # A member that is null is in the call.
-                    ({"action": "windows", "seq": "0x17", "addr": None}, twice("windows")),
-                    ({"action": "windows", "seq": "0x17", "rank": None}, twice("windows")),
+                    # A member that is null is refused.
+                    ({"action": "windows", "seq": "0x17", "addr": None},
+                     "The addr argument is null. Leave it out, or give it a value."),
+                    ({"action": "windows", "seq": "0x17", "rank": None},
+                     "The rank argument is null. Leave it out, or give it a value."),
                     ({"action": "windows", "seq": "0x17", "mask": None},
-                     "windows takes no argument mask."),
+                     "The mask argument is null. Leave it out, or give it a value."),
                     ({"action": "windows", "addr": "0", "order": 3},
                      "windows takes no argument order."),
                     ({"action": "windows", "order": 3, "rank": 2},
@@ -22041,7 +22048,7 @@ def check_collatz(binary, up, collatz):
                     ({"action": "sums", "n": -3}, no_number),
                     ({"action": "sums", "n": 1.5}, no_number),
                     ({"action": "sums", "n": True}, no_number),
-                    ({"action": "sums", "n": None}, no_number),
+                    ({"action": "sums", "n": None}, "The n argument is null. Leave it out, or give it a value."),
                     ({"action": "sums", "n": [27]}, no_number),
                     ({"action": "sums", "n": (1 << 64) - 1}, no_number),
                     ({"action": "sums", "n": 27, "first": (1 << 64) - 1}, limits),
@@ -22129,6 +22136,10 @@ def check_collatz(binary, up, collatz):
                      "images, number, profile, chains, sweep, cylinders, levels."),
                     ({"action": "sums", "n": 27, "x": 1},
                      "x is not an argument of the tool."),
+                    ({"action": "number", "n": 27, "low": None},
+                     "The low argument is null. Leave it out, or give it a value."),
+                    ({"action": "levels", "word": None, "depth": 3},
+                     "The word argument is null. Leave it out, or give it a value."),
                     ({"action": "sums", "n": 27, "offset": -1}, None)):
                 got = refused(ai, **arguments)
                 assert got == text if text else "offset" in got, (arguments, got)
@@ -22332,6 +22343,8 @@ def check_bfft(binary, up, bfft):
                 "The number of line 2 of input does not fit in 8 bits."
             assert refused(ai, action="enc", bits=8, n=1, other=1) == \
                 "other is not an argument of the tool."
+            assert refused(ai, action="enc", bits=8, n=1, base=None) == \
+                "The base argument is null. Leave it out, or give it a value."
     print("bfft: each action at each width against a model, numbers in each notation, "
           "negative numbers, lines of input with other text, an input of many steps and "
           "its pages, refused actions, widths, numbers, lines and arguments: PASS")
@@ -22598,6 +22611,9 @@ def check_pipeline(binary, up, debruijn, bfft, collatz):
                 "Call 1 (bfft) failed: The n argument does not fit in 8 bits."
             assert refused(ai, calls=[ordered, step("bfft", action="enc", bits=8)]) == \
                 "Call 2 (bfft) failed: The number of line 1 of input does not fit in 8 bits."
+            assert refused(ai, calls=[step("collatz", action="levels", word=None, depth=3),
+                                      step("bfft", action="rev", bits=8)]) == \
+                "Call 1 (collatz) failed: The word argument is null. Leave it out, or give it a value."
             # pipeline checks every call before the first starts.
             no_tool = "is no tool of a plugin that you may call."
             for arguments, text in (
@@ -22608,6 +22624,7 @@ def check_pipeline(binary, up, debruijn, bfft, collatz):
                      "The calls argument must be an array of 2 to 8 calls."),
                     ({"calls": [ordered, reenc], "input": 5}, "The input argument must be a string."),
                     ({"calls": [ordered, reenc], "other": 1}, "other is not an argument of the tool."),
+                    ({"calls": [ordered, reenc], "input": None}, "The input argument is null. Leave it out, or give it a value."),
                     ({"calls": [ordered, "bfft"]},
                      "Call 2 must be an object with the member tool, a string, and the member "
                      "arguments, an object, if the call has arguments."),
@@ -23352,6 +23369,9 @@ def check_godbolt(binary, up, godbolt):
                     arguments = {k: v for k, v in arguments.items() if v is not None}
                     text = refused(ai, "godbolt_compile", **arguments)
                     assert text.startswith(why), (arguments, text)
+                # A member that is null is refused, unlike one that is left out.
+                assert refused(ai, "godbolt_compile", compilers=["cg142"], source=None) == \
+                    "The source argument is null. Leave it out, or give it a value."
                 for arguments, why in (
                         ({}, "The argument action is required."),
                         ({"action": "standards"}, "action must be languages, compilers, "
@@ -23450,6 +23470,7 @@ def check_godbolt(binary, up, godbolt):
             path = f"{os.path.realpath(d)}/askai.json"
             for options, why in (
                     ({"colour": 1}, "the member colour is not an option"),
+                    ({"url": None}, "the member url is null"),
                     ({"url": "ftp://x"}, "url must be an http or https URL of at most "
                      "255 bytes, without a user name, a password, a query or a "
                      "fragment"),

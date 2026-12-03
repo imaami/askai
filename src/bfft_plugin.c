@@ -245,9 +245,11 @@ bfft_plugin_start (struct mcp_slot    *slot,
 	struct json_object *of[BFFT_PLUGIN_ARGS] = {};
 	uint64_t seen = 0;
 	struct cstr_view other = {};
-	if (jb_args(args, bfft_plugin_arg_names, BFFT_PLUGIN_ARGS, UINT64_MAX, of, &seen, &other)) {
-		mcp_slot_tellf(slot, TOOL_FAILED, "%.*s is not an argument of the tool.",
-		               (int)other.len, other.data);
+	int const refusal = jb_args(args, bfft_plugin_arg_names, BFFT_PLUGIN_ARGS, UINT64_MAX, of,
+	                            &seen, &other);
+	if (refusal) {
+		mcp_slot_tellf(slot, TOOL_FAILED, refusal == ENODATA ? JB_NULL_TEXT
+		               : "%.*s is not an argument of the tool.", (int)other.len, other.data);
 		return;
 	}
 	size_t const action = cstr_view_index(bfft_plugin_action_names, BFFT_PLUGIN_ACTIONS,

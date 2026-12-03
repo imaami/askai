@@ -1247,10 +1247,11 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 		mcp_slot_tell(slot, CSTR_VIEW("The arguments must be a JSON object."), TOOL_FAILED);
 		return;
 	}
-	if (jb_args(args, debruijn_plugin_arg_names, DEBRUIJN_PLUGIN_ARGS, UINT64_MAX, of, &seen,
-	            &other)) {
-		mcp_slot_tellf(slot, TOOL_FAILED, "%.*s is not an argument of the tool.",
-		               (int)other.len, other.data);
+	int const refusal = jb_args(args, debruijn_plugin_arg_names, DEBRUIJN_PLUGIN_ARGS,
+	                            UINT64_MAX, of, &seen, &other);
+	if (refusal) {
+		mcp_slot_tellf(slot, TOOL_FAILED, refusal == ENODATA ? JB_NULL_TEXT
+		               : "%.*s is not an argument of the tool.", (int)other.len, other.data);
 		return;
 	}
 	/* The records of a pipe are the input, as the argument input is. */

@@ -2755,14 +2755,17 @@ godbolt_args (struct json_object          *args,
 	struct json_object *of[array_size(godbolt_arg_names)] = {};
 	uint64_t seen;
 	struct cstr_view other = {};
-	if (jb_args(args, godbolt_arg_names, array_size(godbolt_arg_names), t->args & ~off, of,
-	            &seen, &other)) {
-		if (t->args & off && cstr_view_equal(other, godbolt_arg_names[GODBOLT_ARG_SHARE]))
+	int const refusal = jb_args(args, godbolt_arg_names, array_size(godbolt_arg_names),
+	                            t->args & ~off, of, &seen, &other);
+	if (refusal) {
+		if (refusal == EINVAL && t->args & off &&
+		    cstr_view_equal(other, godbolt_arg_names[GODBOLT_ARG_SHARE]))
 			mcp_slot_tell(slot, CSTR_VIEW("Links are turned off on this server. Call "
 			                              "the tool without share."), TOOL_FAILED);
 		else
-			mcp_slot_tellf(slot, TOOL_FAILED, "%.*s is not an argument of the tool.",
-			               (int)other.len, other.data);
+			mcp_slot_tellf(slot, TOOL_FAILED, refusal == ENODATA ? JB_NULL_TEXT
+			               : "%.*s is not an argument of the tool.", (int)other.len,
+			               other.data);
 		return a;
 	}
 	for (uint64_t m = seen; m; m &= m - 1) {
@@ -2972,9 +2975,11 @@ godbolt_configure (void               *config,
 	struct json_object *of[array_size(names)] = {};
 	uint64_t seen;
 	struct cstr_view other = {};
-	if (jb_args(options, names, array_size(names), UINT64_MAX, of, &seen, &other))
-		return util_refuse(why, len, "the member %.*s is not an option", (int)other.len,
-		                   other.data);
+	int const refusal = jb_args(options, names, array_size(names), UINT64_MAX, of, &seen,
+	                            &other);
+	if (refusal)
+		return util_refuse(why, len, refusal == ENODATA ? "the member %.*s is null"
+		                   : "the member %.*s is not an option", (int)other.len, other.data);
 	if (seen & 1 && godbolt_config_url(c, of[0]))
 		return util_refuse(why, len, "url must be an http or https URL of at most 255 "
 		                   "bytes, without a user name, a password, a query or a "

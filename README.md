@@ -82,6 +82,9 @@ endpoint:
 - revision 2026-07-28, which is stateless and checks the mirrored
   `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers against the body.
 
+The arguments of a tool call are a JSON object. A tool refuses an argument
+whose value is null: an argument that a call leaves out has its default.
+
 A tool call answers on an event stream (SSE) when the client accepts
 `text/event-stream` and its revision has them (all but 2024-11-05): the stream
 opens as the call starts, carries a `:` comment every 15 s while the other

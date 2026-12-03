@@ -152,10 +152,16 @@ main (void)
 	struct json_object *of[3] = {};
 	uint64_t seen = 9;
 	struct cstr_view other = {};
-	struct json_object *args = json_tokener_parse("{\"c\": 1, \"a\": null}");
+	struct json_object *args = json_tokener_parse("{\"c\": 1, \"a\": 2}");
 	CHECK(!jb_args(args, names, 3, 5, of, &seen, &other) && seen == 5);
-	CHECK(!of[0] && !of[1] && jb_int(of[2], 0) == 1);
+	CHECK(jb_int(of[0], 0) == 2 && !of[1] && jb_int(of[2], 0) == 1);
 	CHECK(jb_args(args, names, 3, 4, of, &seen, &other) == EINVAL);
+	CHECK(cstr_view_equal(other, CSTR_VIEW("a")));
+	json_object_put(args);
+	/* A key whose value is null is reported: json-c stores the value as
+	 * nullptr, as for a missing member. */
+	args = json_tokener_parse("{\"c\": 1, \"a\": null}");
+	CHECK(jb_args(args, names, 3, 5, of, &seen, &other) == ENODATA);
 	CHECK(cstr_view_equal(other, CSTR_VIEW("a")));
 	json_object_put(args);
 	args = json_tokener_parse("{\"c\": 1, \"\u00e4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"

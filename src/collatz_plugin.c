@@ -2684,10 +2684,14 @@ collatz_plugin_start (struct mcp_slot    *slot,
 		              TOOL_FAILED);
 		return;
 	}
-	if (jb_args(args, collatz_plugin_arg_names, COLLATZ_PLUGIN_ARGS,
-	            UINT64_MAX, of, &seen, &other)) {
-		mcp_slot_tellf(slot, TOOL_FAILED,
-		               "%.*s is not an argument of the tool.",
+	int const refusal = jb_args(args, collatz_plugin_arg_names,
+	                            COLLATZ_PLUGIN_ARGS, UINT64_MAX, of,
+	                            &seen, &other);
+
+	if (refusal) {
+		mcp_slot_tellf(slot, TOOL_FAILED, refusal == ENODATA
+		               ? JB_NULL_TEXT
+		               : "%.*s is not an argument of the tool.",
 		               (int)other.len, other.data);
 		return;
 	}

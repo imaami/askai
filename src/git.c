@@ -1387,9 +1387,11 @@ git_call_command (struct git_call  *call,
 	struct json_object *of[GIT_ARGS] = {};
 	uint64_t seen;
 	struct cstr_view other = {};
-	if (jb_args(args, git_arg_names, GIT_ARGS, UINT64_MAX, of, &seen, &other))
-		return git_wrong(len, why, size, "%.*s is not an argument of the git tool.",
-		                 (int)other.len, other.data);
+	int const refusal = jb_args(args, git_arg_names, GIT_ARGS, UINT64_MAX, of, &seen, &other);
+	if (refusal)
+		return git_wrong(len, why, size, refusal == ENODATA ? JB_NULL_TEXT
+		                 : "%.*s is not an argument of the git tool.", (int)other.len,
+		                 other.data);
 
 	if (!call->pin.repo)
 		return git_repos_wrong(git, len, why, size);

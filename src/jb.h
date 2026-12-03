@@ -374,14 +374,20 @@ jb_true (struct json_object const *val)
 	return json_object_is_type(val, json_type_boolean) && json_object_get_boolean(val);
 }
 
+/** The refusal of a tool for an argument that jb_args() refuses with
+ *  ENODATA: a format of the name of the argument, as a length and bytes.
+ */
+#define JB_NULL_TEXT "The %.*s argument is null. Leave it out, or give it a value."
+
 /**
  * Look up each key of the object @p args among the @p n names at @p names,
  * @p n at most 64. For a key that equals names[i], store its value in
  * @p of[i] and set bit i of @p *seen; the other bits are 0. Returns 0, or
  * EINVAL at the first key that is none of the names whose bits @p accepted
  * sets, with that key, cut to at most JB_KEY_SHOWN bytes at the start of a
- * character, in @p *other. An @p args that is no object counts as an
- * object without keys.
+ * character, in @p *other, or ENODATA at the first key whose value is null,
+ * which json-c stores as nullptr like a missing member, with that key in
+ * @p *other. An @p args that is no object counts as an object without keys.
  */
 static inline int
 jb_args (struct json_object      *args,
@@ -402,6 +408,10 @@ jb_args (struct json_object      *args,
 		if (i == n || !(accepted >> i & 1)) {
 			*other = cstr_view_n(key.data, util_clip(key.data, key.len, JB_KEY_SHOWN));
 			return EINVAL;
+		}
+		if (!it.val) {
+			*other = names[i];
+			return ENODATA;
 		}
 		of[i] = it.val;
 		*seen |= UINT64_C(1) << i;

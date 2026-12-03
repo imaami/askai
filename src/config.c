@@ -2229,9 +2229,13 @@ config_plugin (struct config      *cfg,
 		struct json_object *of[array_size(names)] = {};
 		uint64_t seen;
 		struct cstr_view other = {};
-		if (jb_args(v, names, array_size(names), UINT64_MAX, of, &seen, &other))
-			return config_complain(cfg, cfg->path, "plugins: unknown member of a "
-			                       "plugin: %.*s", (int)other.len, other.data);
+		int const refusal = jb_args(v, names, array_size(names), UINT64_MAX, of, &seen,
+		                            &other);
+		if (refusal)
+			return config_complain(cfg, cfg->path, refusal == ENODATA
+			                       ? "plugins: the member %.*s of a plugin is null"
+			                       : "plugins: unknown member of a plugin: %.*s",
+			                       (int)other.len, other.data);
 		if (!(seen & 1))
 			return config_complain(cfg, cfg->path, "plugins: a plugin has no "
 			                       "member path");

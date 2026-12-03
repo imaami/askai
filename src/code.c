@@ -1183,9 +1183,11 @@ code_args (struct code const  *code,
 	struct json_object *of[CODE_ARGS] = {};
 	uint64_t seen;
 	struct cstr_view other = {};
-	if (jb_args(args, code_arg_names, CODE_ARGS, UINT64_MAX, of, &seen, &other))
-		return mcp_slot_tellf(slot, TOOL_FAILED, "%.*s is not an argument of the code "
-		                      "tool.", (int)other.len, other.data), EINVAL;
+	int const refusal = jb_args(args, code_arg_names, CODE_ARGS, UINT64_MAX, of, &seen, &other);
+	if (refusal)
+		return mcp_slot_tellf(slot, TOOL_FAILED, refusal == ENODATA ? JB_NULL_TEXT
+		                      : "%.*s is not an argument of the code tool.", (int)other.len,
+		                      other.data), EINVAL;
 	struct config const *cfg = code->cfg;
 	struct cstr_view const repo = jb_text(of[CODE_ARG_REPO], 1, CODE_WORD, nullptr);
 	size_t r = repo.data ? 0 : cfg->n_codes;

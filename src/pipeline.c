@@ -153,9 +153,11 @@ pipeline_start (struct mcp_slot    *slot,
 	struct json_object *of[PIPELINE_ARGS] = {};
 	uint64_t seen = 0;
 	struct cstr_view other = {};
-	if (jb_args(args, pipeline_arg_names, PIPELINE_ARGS, UINT64_MAX, of, &seen, &other)) {
-		mcp_slot_tellf(slot, TOOL_FAILED, "%.*s is not an argument of the tool.",
-		               (int)other.len, other.data);
+	int const refusal = jb_args(args, pipeline_arg_names, PIPELINE_ARGS, UINT64_MAX, of, &seen,
+	                            &other);
+	if (refusal) {
+		mcp_slot_tellf(slot, TOOL_FAILED, refusal == ENODATA ? JB_NULL_TEXT
+		               : "%.*s is not an argument of the tool.", (int)other.len, other.data);
 		return;
 	}
 	struct json_object *const calls = of[PIPELINE_ARG_CALLS];
