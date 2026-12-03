@@ -2347,7 +2347,11 @@ first space, tab or carriage return, after spaces and tabs. A line without
 text is skipped. The action runs for each sequence as for `seq`, with the
 other arguments of the call, and the output is the outputs in the order of
 the lines. A refusal of a sequence starts with its line, as in `Line 2 of
-input: 0x1e is no sequence of order 3.` A call with `input` reads the lines
+input: 0x1e is no sequence of order 3.` Before the first line, a call
+checks `mask`, `rot`, `first` and `limit` for its `order`, or without
+`order` for every order of the action, so that an input without lines
+refuses them too, and each line checks them for the order of its
+sequence. A call with `input` reads the lines
 in slices of a quarter of a millisecond, so `rank` of 2048 sequences of
 order 6 takes about 0.2 seconds of many short steps.
 

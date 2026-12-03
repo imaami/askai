@@ -197,9 +197,9 @@ static struct debruijn_plugin_rule const debruijn_plugin_rules[] = {
 #undef DEBRUIJN_PLUGIN_ACTION_RULE
 
 /* Returns the largest limit of a call of the action @p action for a
- * sequence of the order @p order, which is an order of the action: the cap
- * of the rule of the action, and less for the children of a sequence of
- * order 6 or 7. A call runs on the thread of a client loop, where the
+ * sequence of the order @p order, which is an order of the action, or 0
+ * for every order: the cap of the rule of the action, and less for the
+ * children of a sequence of order 6 or 7. A call runs on the thread of a client loop, where the
  * watchdog of askai reports a turn of more than 20 ms. 32768 children of a
  * sequence of order 5 take 11 ms. A child of a sequence of order 6 or 7 is
  * two or four limbs, and 32768 of them take 28 or 69 ms. 8192 and 4096 of
@@ -959,9 +959,12 @@ struct debruijn_plugin_call {
 };
 
 /* Checks the numbers of the call @p c for a sequence of the order @p order:
- * the mask or the rot, first and limit. Returns 0, or ends the call with a
- * refusal for the line @p line of input, or for the arguments if @p line is
- * 0, and returns EINVAL.
+ * the mask or the rot, first and limit. Order 0 stands for every order of
+ * the action, for a call without order whose input can have no line: the
+ * range of the mask or the rot of the highest order, which is the widest,
+ * and the cap of the rule, which is the largest. Returns 0, or ends the
+ * call with a refusal for the line @p line of input, or for the arguments
+ * if @p line is 0, and returns EINVAL.
  */
 static int
 debruijn_plugin_check (struct debruijn_plugin_call const *c,
@@ -972,13 +975,17 @@ debruijn_plugin_check (struct debruijn_plugin_call const *c,
 	struct mcp_slot *const slot = c->slot;
 	if (rule->needs & (A(MASK) | A(ROT))) {
 		bool const mask = rule->needs & A(MASK);
+		unsigned const top = order ? order : rule->high;
 		struct debruijn_wide const max = {
-			{ mask ? debruijn_plugin_masks(order) : (1U << order) - 1U }
+			{ mask ? debruijn_plugin_masks(top) : (1U << top) - 1U }
 		};
 		if (debruijn_plugin_over(&c->number, &max)) {
+			char for_order[24] = "";
+			if (order)
+				(void)util_format(for_order, sizeof for_order, " for order %u", order);
 			debruijn_plugin_refuse(slot, line, "The %s argument must be a whole number from "
-			                       "0 to %s for order %u.", mask ? "mask" : "rot",
-			                       debruijn_plugin_text(&max, 0).text, order);
+			                       "0 to %s%s.", mask ? "mask" : "rot",
+			                       debruijn_plugin_text(&max, 0).text, for_order);
 			return EINVAL;
 		}
 	}
@@ -1310,11 +1317,13 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 		c.limit = 0;
 	if (mcp_slot_offset(slot, args))
 		return;
-	/* first as a JSON integer that json-c can have cut is refused now, and
-	 * with order the numbers are checked now, also for an input of no rows.
-	 * Without order, each sequence checks them with its own order. */
+	/* first as a JSON integer that json-c can have cut is refused now. The
+	 * other numbers are checked now for the order of the call, or for every
+	 * order of the action if the call has input but no order, as the input
+	 * can have no line. Each sequence checks them again with its own
+	 * order. */
 	if (debruijn_plugin_cut(slot, of, DEBRUIJN_PLUGIN_ARG_FIRST) ||
-	    (given && debruijn_plugin_check(&c, order, 0)))
+	    ((given || (needs & A(INPUT))) && debruijn_plugin_check(&c, order, 0)))
 		return;
 	if (needs & A(INPUT)) {
 		struct debruijn_plugin_call *const call = malloc(sizeof *call);

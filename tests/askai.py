@@ -20956,6 +20956,16 @@ def check_debruijn(binary, up, debruijn):
                     ({"action": "children", "limit": 5000, "input": "0x17\n0x" + first7},
                      "Line 2 of input: first must be a whole number from 0, and limit a "
                      "whole number from 1 to 4096."),
+                    # A call with input but without order checks its numbers
+                    # for every order of the action before its first line,
+                    # also when the input has none.
+                    ({"action": "expand", "mask": "banana", "input": ""},
+                     "The mask argument must be a whole number from 0 to 9223372036854775807."),
+                    ({"action": "cycles", "rot": 256, "input": ""},
+                     "The rot argument must be a whole number from 0 to 255."),
+                    ({"action": "children", "first": -1, "input": ""},
+                     "first must be a whole number from 0, and limit a whole number from 1 to "
+                     "32768."),
                     ({"action": "rank", "seq": "0x17", "input": "0x17"}, twice("rank")),
                     ({"action": "unrank", "order": 3, "input": "0x17"},
                      "unrank takes no argument input.")):
@@ -22809,6 +22819,13 @@ def check_pipeline(binary, up, debruijn, bfft, collatz):
             assert refused(ai, calls=[step("collatz", action="levels", word=None, depth=3),
                                       step("bfft", action="rev", bits=8)]) == \
                 "Call 1 (collatz) failed: The word argument is null. Leave it out, or give it a value."
+            # A call without order checks its numbers for every order of the
+            # action before its first record, also when the call before
+            # writes none: order 4 has 16 sequences.
+            assert refused(ai, calls=[step("debruijn", action="ordered", order=4, first=16),
+                                      step("debruijn", action="expand", mask="banana")]) == \
+                "Call 2 (debruijn) failed: The mask argument must be a whole number from 0 to " \
+                "9223372036854775807."
             # pipeline checks every call before the first starts.
             no_tool = "is no tool of a plugin that you may call."
             for arguments, text in (
