@@ -955,9 +955,7 @@ struct debruijn_plugin_call {
 	uint32_t             order;   /* the argument order, or 0 */
 	uint32_t             limit;   /* the argument limit, or 0 if first or
 	                                 limit is no whole number */
-	uint32_t             action;  /* enum debruijn_plugin_action */
-	uint32_t             cut;     /* bool: first is a JSON integer over
-	                                 JB_UINT_MAX (debruijn_plugin_cut()) */
+	uint64_t             action;  /* enum debruijn_plugin_action */
 };
 
 /* Checks the numbers of the call @p c for a sequence of the order @p order:
@@ -970,7 +968,6 @@ debruijn_plugin_check (struct debruijn_plugin_call const *c,
                        unsigned                           order,
                        uint64_t                           line)
 {
-	static_assert(JB_UINT_MAX == UINT64_C(18446744073709551614), "the text");
 	struct debruijn_plugin_rule const *const rule = &debruijn_plugin_rules[c->action];
 	struct mcp_slot *const slot = c->slot;
 	if (rule->needs & (A(MASK) | A(ROT))) {
@@ -989,11 +986,6 @@ debruijn_plugin_check (struct debruijn_plugin_call const *c,
 	if (rule->cap && (!c->limit || c->limit > cap)) {
 		debruijn_plugin_refuse(slot, line, "first must be a whole number from 0, and limit a "
 		                       "whole number from 1 to %u.", cap);
-		return EINVAL;
-	}
-	if (c->cut) {
-		debruijn_plugin_refuse(slot, line, "The first argument is a JSON integer over "
-		                       "18446744073709551614. Pass such a number as a string.");
 		return EINVAL;
 	}
 	return 0;
@@ -1023,7 +1015,8 @@ debruijn_plugin_act (struct debruijn_plugin_call *c,
 		                       rule->high);
 		return EINVAL;
 	}
-	if (debruijn_plugin_check(c, order, line))
+	/* The numbers of a call with order were checked at its start. */
+	if (!c->order && debruijn_plugin_check(c, order, line))
 		return EINVAL;
 	struct mcp_slot *const slot = c->slot;
 	int e = 0;
@@ -1304,8 +1297,7 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 		.slot   = slot,
 		.order  = order,
 		.limit  = DEBRUIJN_PLUGIN_LIMIT,
-		.action = (uint32_t)action,
-		.cut    = jb_uint(of[DEBRUIJN_PLUGIN_ARG_FIRST], 0) > JB_UINT_MAX,
+		.action = action,
 	};
 	enum debruijn_plugin_arg const arg = needs & A(MASK) ? DEBRUIJN_PLUGIN_ARG_MASK
 	                                                     : DEBRUIJN_PLUGIN_ARG_ROT;
@@ -1317,6 +1309,12 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 	if ((seen & A(FIRST)) && debruijn_plugin_whole(of[DEBRUIJN_PLUGIN_ARG_FIRST], &c.first))
 		c.limit = 0;
 	if (mcp_slot_offset(slot, args))
+		return;
+	/* first as a JSON integer that json-c can have cut is refused now, and
+	 * with order the numbers are checked now, also for an input of no rows.
+	 * Without order, each sequence checks them with its own order. */
+	if (debruijn_plugin_cut(slot, of, DEBRUIJN_PLUGIN_ARG_FIRST) ||
+	    (given && debruijn_plugin_check(&c, order, 0)))
 		return;
 	if (needs & A(INPUT)) {
 		struct debruijn_plugin_call *const call = malloc(sizeof *call);
@@ -1378,8 +1376,6 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 		}
 	} else {
 		/* ordered, the one action without a sequence. */
-		if (debruijn_plugin_check(&c, order, 0))
-			return;
 		debruijn_plugin_end(slot, debruijn_plugin_ordered(order, &c.first, c.limit,
 		                                                  debruijn_plugin_row, slot));
 		return;

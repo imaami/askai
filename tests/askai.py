@@ -20483,6 +20483,14 @@ def check_debruijn(binary, up, debruijn):
                 cut.format("rank")
             assert refused(ai, action="ordered", order=8, first=(1 << 64) - 1) == \
                 cut.format("first")
+            # A call with order has its numbers checked at the start, also
+            # with an input of no rows (chadwick#164), and first as a JSON
+            # integer that json-c can have cut is refused before any row.
+            for empty in ("", "\n\n"):
+                assert refused(ai, action="expand", order=3, mask=8, input=empty) == \
+                    "The mask argument must be a whole number from 0 to 7 for order 3."
+                assert refused(ai, action="children", first=(1 << 64) - 1,
+                               input=empty) == cut.format("first")
             wrote = [('{"action":"unrank","order":8,"rank":18446744073709551617}',
                       cut.format("rank")),
                      ('{"action":"unrank","order":8,"rank":"18446744073709551617"}',
