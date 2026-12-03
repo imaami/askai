@@ -87,6 +87,12 @@ numeral_convert (uint64_t   *n,
                  size_t      count,
                  unsigned    base)
 {
+	/* A number of count digits of the base 2, 8, 10 or 16 is more than
+	 * 1, 3, 3 or 4 bits for each digit after the first, so libgmp does
+	 * not convert a text that is too long for max limbs. */
+	size_t const least = base == 16 ? 4 : base == 2 ? 1 : 3;
+	if ((count - 1) * least >= 64 * max)
+		return ERANGE;
 	/* A digit is 4 bits at most, and mpn_set_str() needs one limb more
 	 * than the number. A number of up to 128 digits needs no memory of
 	 * its own. */
