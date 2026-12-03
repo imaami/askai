@@ -3521,6 +3521,12 @@ mcp_slot_finish (struct mcp_slot *slot,
 	int e = mcp_slot_live(slot, flags, TOOL_FAILED);
 	if (e)
 		return e;
+	/* The output ends with the records that mcp_slot_emit() printed. */
+	e = mcp_slot_flush(slot);
+	if (e == EFBIG)
+		return mcp_slot_tell(slot, CSTR_VIEW("The output would be over 16 MiB."), TOOL_FAILED);
+	if (e)
+		return mcp_slot_fail(slot, e);
 	mcp_slot_wake(slot);
 	mcp_slot_respond(slot, flags);
 	return 0;
@@ -3564,6 +3570,18 @@ mcp_slot_write (struct mcp_slot  *slot,
 {
 	if (!taken)
 		return EFAULT;
+	*taken = 0;
+	/* The records that mcp_slot_emit() printed go first. */
+	int const e = slot ? mcp_slot_flush(slot) : EFAULT;
+	return e ? e : mcp_slot_append(slot, text, flags, taken);
+}
+
+int
+mcp_slot_append (struct mcp_slot  *slot,
+                 struct cstr_view  text,
+                 uint32_t          flags,
+                 size_t           *taken)
+{
 	*taken = 0;
 	int e = !text.data && text.len ? EFAULT : mcp_slot_live(slot, flags, TOOL_MORE);
 	if (e)

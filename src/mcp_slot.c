@@ -30,8 +30,13 @@
  * input, which it reads a line at a time, and the text of a record that it
  * prints into its output.
  */
+/* The bytes of printed records that mcp_slot_emit() holds before it
+ * writes them to the output of a call. */
+enum { MCP_SLOT_PRINTED = 4096 };
+
 struct mcp_slot_io {
-	struct dstr         text;   /* a printed record; its storage stays for
+	struct dstr         text;   /* the printed records that are not
+	                               written yet; its storage stays for
 	                               reuse */
 	struct json_object *input;  /* the string of the argument input, or
 	                               nullptr */
@@ -134,6 +139,7 @@ mcp_slot_open (struct mcp_slot    *slot,
 	 * its reference to a string, so this reference keeps the string. */
 	json_object_put(io->input);
 	*io = (struct mcp_slot_io){ .text = io->text, .input = json_object_get(input) };
+	dstr_clear(&io->text);
 	return 0;
 }
 
@@ -186,13 +192,30 @@ mcp_slot_emit (struct mcp_slot         *slot,
 		}
 		return e;
 	}
+	/* The printed records are written a few KiB at a time, and before
+	 * any other output of the call (mcp_slot_flush()). */
 	struct mcp_slot_io *const io = mcp_slot_io(slot);
 	if (!io)
 		return ENOMEM;
-	dstr_clear(&io->text);
+	size_t const had = dstr_len(&io->text);
 	e = pipe_print(fields, n, &io->text);
+	if (e) {
+		(void)dstr_erase(&io->text, had, SIZE_MAX);
+		return e;
+	}
+	return dstr_len(&io->text) < MCP_SLOT_PRINTED ? 0 : mcp_slot_flush(slot);
+}
+
+int
+mcp_slot_flush (struct mcp_slot *slot)
+{
+	struct mcp_slot_io *const io = slot->io;
+	if (!io || !dstr_len(&io->text))
+		return 0;
 	size_t taken = 0;
-	return e ? e : mcp_slot_write(slot, cstr_view_dstr(&io->text), 0, &taken);
+	int const e = mcp_slot_append(slot, cstr_view_dstr(&io->text), 0, &taken);
+	dstr_clear(&io->text);
+	return e;
 }
 
 /* Reads the next record of the input of the call in @p slot: stores views

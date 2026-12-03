@@ -177,6 +177,22 @@ mcp_slot_open (struct mcp_slot    *slot,
 extern void
 mcp_slot_shut (struct mcp_slot *slot);
 
+/** Writes the records that mcp_slot_emit() printed for the call in @p slot
+ *  and has not written yet to its output, with mcp_slot_append(). Returns
+ *  0, or the error of mcp_slot_append().
+ */
+extern int
+mcp_slot_flush (struct mcp_slot *slot);
+
+/** Appends @p text to the output of the call in @p slot, as mcp_slot_write()
+ *  of src/mcp.h does after mcp_slot_flush() (src/mcp.c).
+ */
+extern int
+mcp_slot_append (struct mcp_slot  *slot,
+                 struct cstr_view  text,
+                 uint32_t          flags,
+                 size_t           *taken);
+
 /** Handles the end of the call in @p slot, a stage of a pipeline: its text
  *  output goes to the pipe that it writes as records of its lines, and the
  *  pipe ends. A stage that fails ends the other stages, and a stage that
