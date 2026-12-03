@@ -32,12 +32,12 @@ check_records (void)
 	/* A record of a number and a text, read where it lies. */
 	uint64_t const big[] = { 1, 2, 3, 4 };
 	struct pipe_field const row[] = {
-		pipe_number(big, 4, PIPE_0X, 64, ' '),
+		pipe_number(big, 4, PIPE_0X, 256, ' '),
 		pipe_text(CSTR_VIEW("0.1.100"), 0),
 	};
 	CHECK(!pipe_append(&p, row, 2));
 	CHECK(!pipe_take(&p, got, 4, &n) && n == 2);
-	CHECK(got[0].form == PIPE_0X && got[0].len == 4 && got[0].digits == 64 &&
+	CHECK(got[0].form == PIPE_0X && got[0].len == 4 && got[0].width == 256 &&
 	      got[0].sep == ' ' && !memcmp(got[0].limbs, big, sizeof big));
 	CHECK(got[1].form == PIPE_TEXT && got[1].len == 7 && !memcmp(got[1].text, "0.1.100", 7));
 	CHECK(pipe_take(&p, got, 4, &n) == EAGAIN);
@@ -93,7 +93,7 @@ check_text (void)
 	uint64_t const zero[] = { 0 };
 	uint64_t const masks[] = { 0, 1, 100, 10548 };
 	struct pipe_field const row[] = {
-		pipe_number(seq, 1, PIPE_0X, 4, ' '),
+		pipe_number(seq, 1, PIPE_0X, 16, ' '),
 		pipe_number(&masks[0], 1, PIPE_DEC, 0, '.'),
 		pipe_number(&masks[1], 1, PIPE_DEC, 0, '.'),
 		pipe_number(&masks[2], 1, PIPE_DEC, 0, '.'),
@@ -103,7 +103,7 @@ check_text (void)
 	struct pipe_field const r[] = { pipe_number(r120, 2, PIPE_DEC, 0, 0) };
 	CHECK(printed(r, 1, "1329227995784915872903807060280344576\n"));
 	struct pipe_field const forms[] = {
-		pipe_number(seq, 1, PIPE_HEX, 8, '\t'),
+		pipe_number(seq, 1, PIPE_HEX, 32, '\t'),
 		pipe_number(seq, 1, PIPE_0B, 16, '\t'),
 		pipe_number(zero, 1, PIPE_DEC, 0, '\t'),
 		pipe_number(zero, 0, PIPE_0X, 0, '\t'),

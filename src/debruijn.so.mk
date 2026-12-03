@@ -4,9 +4,8 @@ override SRC_debruijn.so := \
   debruijn_order.c          \
   debruijn_wide.c           \
   debruijn_wide_order.c     \
+  dstr.c                    \
   numeral.c                 \
-  plugin_in.c               \
-  plugin_out.c              \
   util.c
 
 # A plugin has no constructor and no writable data of its own (plugin.h).

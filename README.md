@@ -2758,7 +2758,8 @@ plugin has no options:
 { "path": "/usr/libexec/askai/bfft.so" }
 ```
 
-`bits` is the width of the numbers: 2, 4, 8, 16, 32, 64, 128 or 256. The
+`bits` is the width of the numbers, a power of two from 2 to 2^27: a
+number of 2^27 bits is 16 MiB, the most that a pipe holds. The
 even bits of a number of 2k bits are its bits 0, 2, 4 and so on, as a
 number of k bits, and its odd bits are its bits 1, 3, 5 and so on. The
 actions:
@@ -2779,14 +2780,16 @@ The number is `n`, a JSON integer or a string in the notation of `seq` of
 bits. In place of `n`, `input` is lines that start with a number, such as
 the output of `debruijn` or `collatz`: the number of a line is its text up
 to the first space, tab or carriage return, after spaces and tabs, and a
-line without text is skipped. The output is a line for each number, `0x`
-and bits/4 hexadecimal digits (one digit for 2 bits), or with `base` 2,
-`0b` and `bits` binary digits. So `enc` of `0b0101` in 4 bits is `0x3`,
+line without text is skipped. The output is a record of one number for
+each number, which askai prints as a line of `0x` and bits/4 hexadecimal
+digits (one digit for 2 bits), or with `base` 2, `0b` and `bits` binary
+digits, and which the next call of a pipeline reads as it is. So `enc` of `0b0101` in 4 bits is `0x3`,
 and `reenc` of 23745 in 16 bits is `0x66f1`, as the program `fft16` of the
 experiments printed it.
 
-A call with `input` reads at most 16 KiB of the input in one step of the
-loop, so that the calls of other clients run between the steps. 60000 lines
+A call with `input` reads its records for at most a quarter of a
+millisecond, or 16 KiB of text, in one step of the loop, so that the calls
+of other clients run between the steps. 60000 lines
 of 32-bit numbers take 15 milliseconds, and 20000 lines of 256-bit numbers
 25 milliseconds. A number that is not a number, or does not fit in `bits`
 bits, fails the call with the number of its line, and an output of more

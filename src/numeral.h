@@ -87,30 +87,4 @@ numeral_print (uint64_t const *n,
                size_t          digits,
                struct dstr    *out);
 
-/* The plugins debruijn.so and bfft.so print their numbers of up to 256
- * bits with the two functions below, until they write records. */
-
-enum {
-	NUMERAL_BITS  = 256,
-	NUMERAL_LIMBS = NUMERAL_BITS / 64,
-};
-
-/** The digits of a number of NUMERAL_LIMBS limbs and a NUL. */
-struct numeral_text {
-	char text[NUMERAL_BITS + 1];
-};
-
-/** Returns the digits of the number @p n of NUMERAL_LIMBS limbs in the base
- *  2^@p shift, where @p shift is 1 or 4, with zeros before them up to
- *  @p digits digits, from 1 to NUMERAL_BITS / @p shift.
- */
-extern struct numeral_text
-numeral_digits (uint64_t const *n,
-                unsigned        shift,
-                unsigned        digits);
-
-/** Returns the decimal digits of the number @p n of NUMERAL_LIMBS limbs. */
-extern struct numeral_text
-numeral_decimal (uint64_t const *n);
-
 #endif /* ASKAI_SRC_NUMERAL_H_ */

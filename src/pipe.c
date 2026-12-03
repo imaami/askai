@@ -2,8 +2,8 @@
  *
  * Pipes of records, and records as text (pipe.h). A record is words in
  * the buffer of its pipe: a header with the number of its fields and of
- * its words, then for each field a header with its length, digits, form
- * and separator, and its limbs, or its bytes in whole words.
+ * its words, then for each field two header words, its length and width,
+ * then its form and separator, and its limbs, or its bytes in whole words.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +23,7 @@ static bool
 pipe_valid (struct pipe_field const *f)
 {
 	bool const sep = !f->sep || f->sep == ' ' || f->sep == '\t' || f->sep == '.';
-	return sep && f->form < PIPE_FORMS;
+	return sep && f->form < PIPE_FORMS && f->len <= UINT32_MAX;
 }
 
 int
@@ -33,7 +33,7 @@ pipe_append (struct pipe             *p,
 {
 	if (!n || n > UINT16_MAX)
 		return EINVAL;
-	size_t need = 1 + n;
+	size_t need = 1 + 2 * n;
 	for (size_t i = 0; i < n; ++i) {
 		if (!pipe_valid(&fields[i]))
 			return EINVAL;
@@ -61,8 +61,8 @@ pipe_append (struct pipe             *p,
 	*at++ = need | (uint64_t)n << 32;
 	for (size_t i = 0; i < n; ++i) {
 		struct pipe_field const *const f = &fields[i];
-		*at++ = f->len | (uint64_t)f->digits << 32 | (uint64_t)f->form << 48 |
-		        (uint64_t)f->sep << 56;
+		*at++ = f->len | (uint64_t)f->width << 32;
+		*at++ = f->form | (uint64_t)f->sep << 16;
 		size_t const words = pipe_payload(f);
 		if (words) {
 			/* The last word of a text is zero beyond its bytes. */
@@ -89,13 +89,14 @@ pipe_take (struct pipe       *p,
 	uint64_t const head = *at++;
 	size_t const count = head >> 32 & UINT16_MAX;
 	for (size_t i = 0; i < count && i < max; ++i) {
-		uint64_t const word = *at++;
+		uint64_t const size = *at++;
+		uint64_t const how = *at++;
 		struct pipe_field *const f = &fields[i];
 		*f = (struct pipe_field){
-			.len    = (uint32_t)word,
-			.digits = (uint16_t)(word >> 32),
-			.form   = (uint8_t)(word >> 48),
-			.sep    = (uint8_t)(word >> 56),
+			.len   = (uint32_t)size,
+			.width = (uint32_t)(size >> 32),
+			.form  = (uint16_t)how,
+			.sep   = (uint16_t)(how >> 16),
 		};
 		if (f->form == PIPE_TEXT)
 			f->text = (char const *)at;
@@ -158,7 +159,9 @@ pipe_print_number (struct pipe_field const *f,
 	};
 	if (prefix[f->form] && !dstr_cat(out, prefix[f->form]))
 		return ENOMEM;
-	return numeral_print(f->limbs, f->len, base[f->form], f->digits, out);
+	size_t const digits = f->form == PIPE_DEC ? 0 : f->form == PIPE_0B ? f->width
+	                    : ((size_t)f->width + 3) / 4;
+	return numeral_print(f->limbs, f->len, base[f->form], digits, out);
 }
 
 int

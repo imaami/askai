@@ -1,21 +1,19 @@
 /* bfft_plugin.c - a plugin with one tool, bfft, that computes the binary
- * transforms of src/bfft.h of numbers of 2 to 256 bits: enc, dec, reenc
- * and rev.
+ * transforms of src/bfft.h of numbers whose width is a power of two from 2
+ * to 2^27 bits: enc, dec, reenc and rev.
  *
- * The output of a call is its results and nothing else, as the output of a
- * calculator: a line for each number, with 0x and bits / 4 hexadecimal
- * digits, one for 2 bits, or with base 2, 0b and bits binary digits.
+ * The output of a call is records, one for each number, of one number
+ * field (src/pipe.h). askai prints a record as a line of 0x and bits / 4
+ * hexadecimal digits, one for 2 bits, or with base 2, of 0b and bits
+ * binary digits, and in a pipeline, the next call reads the number itself.
  *
  * The number of a call is the argument n, a JSON integer or a string that
- * numeral_read() reads (src/numeral.h), or the numbers are in the argument
- * input, the items of its lines (src/plugin_in.h), so that the output of
- * debruijn and of collatz, a number at the start of each line, is an
- * input. A line without an item is skipped. A negative number stands for
- * its two's complement in bits bits, and a number that does not fit in
- * bits bits is refused.
- *
- * A call with input reads its lines in slices (src/plugin_in.h), and the
- * next step of the loop goes on with the next line.
+ * numeral_read() reads (src/numeral.h), or the numbers are the first fields
+ * of the records of the input of the call (mcp_slot_records()): the lines of
+ * the argument input, or the records of the call before in a pipeline. A
+ * negative number stands for its two's complement in bits bits, and a
+ * number that does not fit in bits bits is refused. A width of 2^27 bits is
+ * 16 MiB, the most that a pipe holds (PIPE_MAX).
  *
  * The plugin defines no options and creates no instances. check_bfft
  * (tests/askai.py) runs it.
@@ -30,14 +28,16 @@
 #include "compat.h"
 #include "jb.h"
 #include "numeral.h"
+#include "pipe.h"
 #include "plugin.h"
-#include "plugin_in.h"
-#include "plugin_out.h"
 #include "xlist.h"
 
 PLUGIN_MANIFEST(.name = "bfft", .tools = { "bfft" });
 
-static_assert((int)BFFT_LIMBS == (int)NUMERAL_LIMBS, "a number of numeral.h is one of bfft.h");
+enum {
+	BFFT_PLUGIN_BITS = 1 << 27,  /* the width of a number, at most */
+};
+static_assert(BFFT_PLUGIN_BITS / 64 <= PIPE_MAX, "a number fits in a pipe");
 
 /* The arguments of the tool: X(ID, name). */
 #define BFFT_PLUGIN_ARG_LIST(X) \
@@ -79,7 +79,7 @@ static struct cstr_view const bfft_plugin_action_names[] = {
 };
 
 #define BFFT_PLUGIN_ACTION_FN(id, name, fn) fn,
-static void (*const bfft_plugin_transforms[])(uint64_t *, unsigned) = {
+static bfft_fn *const bfft_plugin_transforms[] = {
 	BFFT_PLUGIN_ACTION_LIST(BFFT_PLUGIN_ACTION_FN)
 };
 #undef BFFT_PLUGIN_ACTION_FN
@@ -90,73 +90,68 @@ static uint64_t const bfft_plugin_forms[] = {
 	A(BITS) | A(INPUT) | A(BASE) | A(OFFSET),
 };
 
-/* A call with input, which can go on in later steps. */
+/* A call: its slot, and the number and the scratch of its transform. */
 struct bfft_plugin_call {
-	struct plugin_out out;     /* the output and the slot of the call */
-	struct plugin_in  in;      /* the lines of input */
-	uint32_t          bits;    /* the width of a number */
-	uint16_t          shift;   /* the bits of an output digit: 1 or 4 */
-	uint16_t          action;  /* enum bfft_plugin_action */
+	struct mcp_slot *slot;
+	uint64_t        *n;       /* limbs limbs, then limbs limbs of scratch */
+	size_t           limbs;   /* the limbs of a number */
+	size_t           bits;    /* the width of a number */
+	uint32_t         form;    /* the form of an output field: PIPE_0X or
+	                             PIPE_0B */
+	uint32_t         action;  /* enum bfft_plugin_action */
 };
 
-/* The digits of a result, and of a number that it refuses, and the text
- * around them.
- */
-enum { BFFT_PLUGIN_LINE = NUMERAL_BITS + 8 };
-
-/* Writes to @p out the result of the action @p action for the number
- * @p text of @p bits bits, in digits of @p shift bits. @p what names the
- * number in a refusal: "The n argument" or "The number of line N of input".
- * Returns 0, or ends the call as failed with a refusal and returns EINVAL.
+/* Writes the record of the result of the action of the call @p c for the
+ * number field @p field. @p what names the number in a refusal: "The n
+ * argument" or "The number of line N of input". Returns 0, the error of
+ * mcp_slot_emit(), or EINVAL after it has refused the number.
  */
 static int
-bfft_plugin_result (struct plugin_out *out,
-                    struct cstr_view   text,
-                    unsigned           bits,
-                    unsigned           shift,
-                    uint8_t            action,
-                    char const        *what)
+bfft_plugin_result (struct bfft_plugin_call *c,
+                    struct pipe_field const *field,
+                    char const              *what)
 {
-	uint64_t n[NUMERAL_LIMBS];
-	int const e = numeral_read(n, NUMERAL_LIMBS, &(size_t){0}, text, 0, bits);
+	size_t len = 0;
+	int const e = pipe_field_number(field, c->n, c->limbs, &len, c->bits);
 	if (e == EINVAL) {
-		mcp_slot_tellf(out->slot, TOOL_FAILED, "%s must be an integer without a + sign: "
+		mcp_slot_tellf(c->slot, TOOL_FAILED, "%s must be an integer without a + sign: "
 		               "hexadecimal after 0x, binary after 0b, octal after 0, else "
 		               "decimal.", what);
 		return EINVAL;
 	}
-	if (e || numeral_width(n, NUMERAL_LIMBS) > bits) {
-		mcp_slot_tellf(out->slot, TOOL_FAILED, "%s does not fit in %u bits.", what, bits);
+	if (e || numeral_width(c->n, c->limbs) > c->bits) {
+		mcp_slot_tellf(c->slot, TOOL_FAILED, "%s does not fit in %zu bits.", what, c->bits);
 		return EINVAL;
 	}
-	bfft_plugin_transforms[action](n, bits);
-	plugin_out_printf(out, BFFT_PLUGIN_LINE, "0%c%s\n", shift == 1 ? 'b' : 'x',
-	                  numeral_digits(n, shift, (bits + shift - 1) / shift).text);
-	return 0;
+	bfft_plugin_transforms[c->action](c->n, c->bits, c->n + c->limbs);
+	struct pipe_field const out = pipe_number(c->n, c->limbs, (uint16_t)c->form,
+	                                          (uint32_t)c->bits, 0);
+	return mcp_slot_emit(c->slot, &out, 1);
 }
 
-/* The plugin_in_fn of a call with input (src/plugin_in.h): the result for
- * the number @p item of the line @p line.
+/* The mcp_record_fn of a call with input: the result for the number of the
+ * first field of the record of the line @p line.
  */
 static int
-bfft_plugin_item (void             *call,
-                  struct cstr_view  item,
-                  uint64_t          line)
+bfft_plugin_record (void                    *call,
+                    struct pipe_field const *fields,
+                    size_t                   n,
+                    uint64_t                 line)
 {
-	struct bfft_plugin_call *const c = call;
+	(void)n;
 	char what[64];
 	(void)util_format(what, sizeof what, "The number of line %" PRIu64 " of input", line);
-	return bfft_plugin_result(&c->out, item, c->bits, c->shift, c->action, what);
+	return bfft_plugin_result(call, &fields[0], what);
 }
 
-/* The step() of the kind: the next lines of the call in @p slot. */
+/* The step() of the kind: the next records of the call in @p slot. */
 static void
 bfft_plugin_step (struct mcp_slot *slot)
 {
 	void **own = mcp_slot_own(slot);
 	struct bfft_plugin_call *const c = own ? *own : nullptr;
 	if (c)
-		(void)plugin_in_slice(&c->in, &c->out, bfft_plugin_item, c);
+		(void)mcp_slot_records(slot, bfft_plugin_record, c);
 }
 
 /* The drop() of the kind: frees the call of @p slot. */
@@ -167,7 +162,7 @@ bfft_plugin_drop (struct mcp_slot *slot)
 	if (!own || !*own)
 		return;
 	struct bfft_plugin_call *c = *own;
-	plugin_in_fini(&c->in);
+	free(c->n);
 	free(c);
 	*own = nullptr;
 }
@@ -179,6 +174,7 @@ static struct json_object *
 bfft_plugin_definition (void const *service)
 {
 	(void)service;
+	static_assert(BFFT_PLUGIN_BITS == 134217728, "the width in the texts");
 	struct jb_form forms[BFFT_PLUGIN_ACTIONS * array_size(bfft_plugin_forms)];
 	size_t n = 0;
 	for (size_t action = 0; action < BFFT_PLUGIN_ACTIONS; ++action)
@@ -189,10 +185,11 @@ bfft_plugin_definition (void const *service)
 	struct json_object *def = json_tokener_parse(
 		"{\"name\":\"bfft\",\"title\":\"Binary transforms\","
 		"\"description\":\"Transforms of numbers of bits bits, a power of two from 2 to "
-		"256, like a fast Fourier transform with bits and xor. The even bits of a number "
-		"of 2k bits are its bits 0, 2, 4 and so on as a number of k bits, and the odd "
-		"bits are its bits 1, 3, 5 and so on. Pass one number in n, or lines in input "
-		"that each start with a number, such as the output of debruijn. The output is a "
+		"2^27, like a fast Fourier transform with bits and xor. The even bits of a "
+		"number of 2k bits are its bits 0, 2, 4 and so on as a number of k bits, and "
+		"the odd bits are its bits 1, 3, 5 and so on. Pass one number in n, or lines in "
+		"input that each start with a number, such as the output of debruijn; in a "
+		"pipeline, the numbers of the call before come as they are. The output is a "
 		"line for each number: 0x and bits/4 hexadecimal digits (one for 2 bits), or 0b "
 		"and bits binary digits with base 2.\","
 		"\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}");
@@ -206,8 +203,8 @@ bfft_plugin_definition (void const *service)
 		"xor the odd bits. reenc is its own inverse: bit i is the xor of the bits j whose "
 		"index has a 1 wherever i reversed in log2(bits) bits has one (the binary Moebius "
 		"transform in bit-reversed order). rev: the bits in reverse order.\"},"
-		"\"bits\":{\"type\":\"integer\",\"enum\":[2,4,8,16,32,64,128,256],"
-		"\"description\":\"The width of the numbers.\"},"
+		"\"bits\":{\"type\":\"integer\",\"minimum\":2,\"maximum\":134217728,"
+		"\"description\":\"The width of the numbers: a power of two from 2 to 2^27.\"},"
 		"\"n\":{\"type\":[\"integer\",\"string\"],\"description\":\"The number, as a "
 		"JSON integer or as a string without a + sign: hexadecimal after 0x, binary "
 		"after 0b, octal after 0, else decimal. A negative number stands for its two's "
@@ -225,14 +222,15 @@ bfft_plugin_definition (void const *service)
 }
 
 /* Starts a call of bfft in @p slot with the arguments @p args: checks the
- * arguments, and computes the result for n, or for the first lines of
- * input. A call with input that has more lines goes on in step().
+ * arguments, and computes the result for n, or for the first records of
+ * the input. A call with input that has more records goes on in step().
  */
 static void
 bfft_plugin_start (struct mcp_slot    *slot,
                    struct json_object *args)
 {
 	static_assert(JB_UINT_MAX == UINT64_C(18446744073709551614), "the text");
+	static_assert(TOOL_OUTPUT_MAX == 16U << 20, "the size in the text");
 	if (!slot)
 		return;
 	struct json_object *of[BFFT_PLUGIN_ARGS] = {};
@@ -253,8 +251,8 @@ bfft_plugin_start (struct mcp_slot    *slot,
 		action == BFFT_PLUGIN_ACTIONS
 		? CSTR_VIEW("The action argument must be one of: "
 		            XL_JOIN(", ", ", ", BFFT_PLUGIN_ACTION_LIST(XL_TEXT)) ".")
-		: bits < 2 || bits > BFFT_BITS || bits & (bits - 1)
-		? CSTR_VIEW("The bits argument must be 2, 4, 8, 16, 32, 64, 128 or 256.")
+		: bits < 2 || bits > BFFT_PLUGIN_BITS || bits & (bits - 1)
+		? CSTR_VIEW("The bits argument must be a power of two from 2 to 134217728.")
 		: !n == !input
 		? CSTR_VIEW("Pass one number in n or lines in input.")
 		: base != 2 && base != 16
@@ -273,31 +271,39 @@ bfft_plugin_start (struct mcp_slot    *slot,
 	}
 	if (mcp_slot_offset(slot, args))
 		return;
-	unsigned const shift = base == 2 ? 1 : 4;
-	if (n) {
-		struct plugin_out out = plugin_out(slot);
-		/* json-c returns the text of a JSON integer as the string of the
-		 * value, so numeral_read() reads both. */
-		if (!bfft_plugin_result(&out, cstr_view(json_object_get_string(n)), (unsigned)bits,
-		                        shift, (uint8_t)action, "The n argument"))
-			plugin_out_end(&out);
-		return;
-	}
-	struct bfft_plugin_call *c = malloc(sizeof *c);
-	if (!c) {
+	size_t const limbs = bits > 64 ? bits / 64 : 1;
+	struct bfft_plugin_call *const c = malloc(sizeof *c);
+	uint64_t *const number = calloc(2 * limbs, sizeof *number);
+	if (!c || !number) {
+		free(c);
+		free(number);
 		mcp_slot_fail(slot, ENOMEM);
 		return;
 	}
 	*c = (struct bfft_plugin_call){
-		.out    = plugin_out(slot),
-		.in     = plugin_in(input),
-		.bits   = (uint32_t)bits,
-		.shift  = (uint16_t)shift,
-		.action = (uint16_t)action,
+		.slot   = slot,
+		.n      = number,
+		.limbs  = limbs,
+		.bits   = bits,
+		.form   = base == 2 ? PIPE_0B : PIPE_0X,
+		.action = (uint32_t)action,
 	};
 	*mcp_slot_own(slot) = c;
-	if (plugin_in_slice(&c->in, &c->out, bfft_plugin_item, c))
-		(void)mcp_slot_park(slot);
+	if (input) {
+		if (mcp_slot_records(slot, bfft_plugin_record, c))
+			(void)mcp_slot_park(slot);
+		return;
+	}
+	/* json-c returns the text of a JSON integer as the string of the
+	 * value, so a text field reads both. */
+	struct pipe_field const field = pipe_text(cstr_view(json_object_get_string(n)), 0);
+	int const e = bfft_plugin_result(c, &field, "The n argument");
+	if (e == EFBIG)
+		mcp_slot_tell(slot, CSTR_VIEW("The output would be over 16 MiB."), TOOL_FAILED);
+	else if (e && e != EINVAL)
+		mcp_slot_fail(slot, e);
+	else if (!e)
+		mcp_slot_finish(slot, 0);
 }
 
 #undef A

@@ -3,7 +3,8 @@
  * The binary transforms of the bfft experiments (bfft.h). A number of up
  * to 64 bits is one word, and a pass of a transform splits each group of
  * bits of the word with a few exchanges of bits. A wider number is split
- * into its even bits and its odd bits limb by limb, down to one limb.
+ * into its even bits and its odd bits limb by limb, down to one limb, and
+ * a pass of it writes the split at the scratch of the caller.
  */
 #include <stdbit.h>
 #include <stddef.h>
@@ -123,15 +124,16 @@ bfft_rev_word (uint64_t d,
 	return d;
 }
 
-/* Splits the @p limbs limbs at @p n, 2 or 4, into their even bits, in the
- * low half of the limbs, and their odd bits, in the high half. Then the
- * function xors the high half into the low half.
+/* Splits the @p limbs limbs at @p n, a power of two from 2, into their
+ * even bits, in the low half of the limbs, and their odd bits, in the high
+ * half, by way of the @p limbs limbs at @p split. Then the function xors
+ * the high half into the low half.
  */
 static void
 bfft_pass (uint64_t *n,
-           size_t    limbs)
+           size_t    limbs,
+           uint64_t *split)
 {
-	uint64_t split[BFFT_LIMBS];
 	size_t const half = limbs >> 1;
 	for (size_t i = 0; i < half; ++i) {
 		uint64_t const low = bfft_split(n[2 * i], 64);
@@ -151,9 +153,9 @@ bfft_pass (uint64_t *n,
  */
 static void
 bfft_unpass (uint64_t *n,
-             size_t    limbs)
+             size_t    limbs,
+             uint64_t *split)
 {
-	uint64_t split[BFFT_LIMBS];
 	size_t const half = limbs >> 1;
 	for (size_t i = 0; i < half; ++i) {
 		split[i] = n[i] ^ n[half + i];
@@ -167,51 +169,59 @@ bfft_unpass (uint64_t *n,
 	}
 }
 
-/* enc of the @p limbs limbs at @p n, 2 or 4: a pass, then enc of the high
- * half.
+/* enc of the @p limbs limbs at @p n, a power of two from 2: a pass, then
+ * enc of the high half.
  */
 static void
 bfft_enc_limbs (uint64_t *n,
-                size_t    limbs)
+                size_t    limbs,
+                uint64_t *scratch)
 {
 	for (; limbs > 1; limbs >>= 1) {
-		bfft_pass(n, limbs);
+		bfft_pass(n, limbs, scratch);
 		n += limbs >> 1;
 	}
 	n[0] = bfft_enc_word(n[0], 64);
 }
 
-/* dec of the @p limbs limbs at @p n, 2 or 4: dec of the highest limb,
- * which enc reached last, and then the passes of enc back.
+/* dec of the @p limbs limbs at @p n, a power of two from 2: dec of the
+ * highest limb, which enc reached last, and then the passes of enc back.
  */
 static void
 bfft_dec_limbs (uint64_t *n,
-                size_t    limbs)
+                size_t    limbs,
+                uint64_t *scratch)
 {
 	n[limbs - 1] = bfft_dec_word(n[limbs - 1], 64);
 	for (size_t block = 2; block <= limbs; block <<= 1)
-		bfft_unpass(n + limbs - block, block);
+		bfft_unpass(n + limbs - block, block, scratch);
 }
 
-/* reenc of the @p limbs limbs at @p n, 2 or 4: a pass, then reenc of each
- * half, as passes over blocks of fewer limbs and reenc of each limb.
+/* reenc of the @p limbs limbs at @p n, a power of two from 2: a pass, then
+ * reenc of each half, as passes over blocks of fewer limbs and reenc of
+ * each limb.
  */
 static void
 bfft_reenc_limbs (uint64_t *n,
-                  size_t    limbs)
+                  size_t    limbs,
+                  uint64_t *scratch)
 {
 	for (size_t block = limbs; block > 1; block >>= 1)
 		for (size_t at = 0; at < limbs; at += block)
-			bfft_pass(n + at, block);
+			bfft_pass(n + at, block, scratch);
 	for (size_t i = 0; i < limbs; ++i)
 		n[i] = bfft_reenc_word(n[i], 64);
 }
 
-/* The bits of the @p limbs limbs at @p n, 2 or 4, in the reverse order. */
+/* The bits of the @p limbs limbs at @p n, a power of two from 2, in the
+ * reverse order.
+ */
 static void
 bfft_rev_limbs (uint64_t *n,
-                size_t    limbs)
+                size_t    limbs,
+                uint64_t *scratch)
 {
+	(void)scratch;
 	for (size_t i = 0; i < limbs >> 1; ++i) {
 		uint64_t const low = bfft_rev_word(n[i], 64);
 		n[i] = bfft_rev_word(n[limbs - 1 - i], 64);
@@ -221,40 +231,44 @@ bfft_rev_limbs (uint64_t *n,
 
 void
 bfft_enc (uint64_t *n,
-          unsigned  bits)
+          size_t    bits,
+          uint64_t *scratch)
 {
 	if (bits <= 64U)
-		n[0] = bfft_enc_word(n[0], bits);
+		n[0] = bfft_enc_word(n[0], (unsigned)bits);
 	else
-		bfft_enc_limbs(n, bits >> 6U);
+		bfft_enc_limbs(n, bits >> 6U, scratch);
 }
 
 void
 bfft_dec (uint64_t *n,
-          unsigned  bits)
+          size_t    bits,
+          uint64_t *scratch)
 {
 	if (bits <= 64U)
-		n[0] = bfft_dec_word(n[0], bits);
+		n[0] = bfft_dec_word(n[0], (unsigned)bits);
 	else
-		bfft_dec_limbs(n, bits >> 6U);
+		bfft_dec_limbs(n, bits >> 6U, scratch);
 }
 
 void
 bfft_reenc (uint64_t *n,
-            unsigned  bits)
+            size_t    bits,
+            uint64_t *scratch)
 {
 	if (bits <= 64U)
-		n[0] = bfft_reenc_word(n[0], bits);
+		n[0] = bfft_reenc_word(n[0], (unsigned)bits);
 	else
-		bfft_reenc_limbs(n, bits >> 6U);
+		bfft_reenc_limbs(n, bits >> 6U, scratch);
 }
 
 void
 bfft_rev (uint64_t *n,
-          unsigned  bits)
+          size_t    bits,
+          uint64_t *scratch)
 {
 	if (bits <= 64U)
-		n[0] = bfft_rev_word(n[0], bits);
+		n[0] = bfft_rev_word(n[0], (unsigned)bits);
 	else
-		bfft_rev_limbs(n, bits >> 6U);
+		bfft_rev_limbs(n, bits >> 6U, scratch);
 }

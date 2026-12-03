@@ -73,7 +73,7 @@
  *  PLUGIN_MANIFEST() stores it in the manifest so that askai does not load
  *  a plugin that was built with a different value.
  */
-#define PLUGIN_EPOCH UINT32_C(4)
+#define PLUGIN_EPOCH UINT32_C(5)
 
 /** The largest value of instance_size, in bytes. */
 #define PLUGIN_INSTANCE_MAX ((size_t)64 << 10)
@@ -182,7 +182,8 @@ struct plugin {
         X(sizeof (struct handle)) X(sizeof (struct msg))                   \
         X(offsetof (struct msg, fn)) X(sizeof (struct loop_timer))         \
         X(offsetof (struct loop_timer, fn)) X(sizeof (struct web_request)) \
-        X(sizeof (struct web_response)) X(offsetof (struct plugin, configure))
+        X(sizeof (struct web_response)) X(offsetof (struct plugin, configure)) \
+        X(sizeof (struct pipe_field)) X(offsetof (struct pipe_field, width))
 #define PLUGIN_ABI_U32(x) (uint32_t)(x),
 #define PLUGIN_ABI_N(x) + 1
 static_assert(0 PLUGIN_ABI_LIST(PLUGIN_ABI_N) <= MANIFEST_ABI);

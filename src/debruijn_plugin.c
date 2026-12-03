@@ -66,12 +66,14 @@
  * argument order, the order is computed from the bit width of seq: a
  * rotation of a sequence of order n is 2^n - n to 2^n bits wide.
  *
- * In place of seq, input is lines that each start with a sequence, the
- * items of src/plugin_in.h, such as the output of children. The action
- * runs for each sequence as for seq, with the other arguments of the call,
- * and its output is the outputs in the order of the lines. A refusal of a
- * sequence starts with its line. A call with input reads the lines in
- * slices, and the next step of the loop goes on with the next line.
+ * The output of an action is records (src/pipe.h), which askai prints as
+ * the lines above, and which the next call of a pipeline reads as they
+ * are. In place of seq, the sequences are the first fields of the records
+ * of the input of the call (mcp_slot_records()): the lines of the argument
+ * input, such as the output of children, or the records of the call
+ * before in a pipeline. The action runs for each sequence as for seq, with
+ * the other arguments of the call, and its output is the outputs in the
+ * order of the records. A refusal of a sequence starts with its line.
  *
  * The plugin defines no options and creates no instances. A call without
  * input ends before its start() returns. check_debruijn (tests/askai.py)
@@ -89,11 +91,11 @@
 #include "compat.h"
 #include "debruijn.h"
 #include "debruijn_wide.h"
+#include "dstr.h"
 #include "jb.h"
 #include "numeral.h"
+#include "pipe.h"
 #include "plugin.h"
-#include "plugin_in.h"
-#include "plugin_out.h"
 #include "util.h"
 #include "xlist.h"
 
@@ -101,12 +103,9 @@ PLUGIN_MANIFEST(.name = "debruijn", .tools = { "debruijn" });
 
 enum {
 	DEBRUIJN_PLUGIN_LIMIT = 64,     /* the default of the argument limit */
-	DEBRUIJN_PLUGIN_LINE  = 160,    /* bytes of a line of the output, at most */
 	DEBRUIJN_PLUGIN_DEPTH = DEBRUIJN_WIDE_MAX_ORDER - DEBRUIJN_MIN_ORDER,
 	                                /* masks in an address, at most */
 };
-static_assert(sizeof (struct debruijn_wide) == NUMERAL_LIMBS * sizeof (uint64_t),
-              "a number of src/numeral.h is a wide number");
 
 /* The arguments of the tool: X(ID, name). */
 #define DEBRUIJN_PLUGIN_ARG_LIST(X) \
@@ -218,12 +217,6 @@ debruijn_plugin_cap (size_t   action,
 	return debruijn_plugin_rules[action].cap;
 }
 
-/* Appends a line of at most DEBRUIJN_PLUGIN_LINE bytes to the output @p out
- * (src/plugin_out.h), as printf() formats it.
- */
-#define debruijn_plugin_line(out, ...) \
-        plugin_out_printf(out, DEBRUIJN_PLUGIN_LINE, __VA_ARGS__)
-
 /* Returns the largest mask of a sequence of the order @p order from 2 to
  * 7: a mask of that order is 2^(order-1) - 1 bits wide.
  */
@@ -255,16 +248,57 @@ debruijn_plugin_over (struct debruijn_wide const *a,
 	return a->limb[limb] > b->limb[limb];
 }
 
-/* Returns the hexadecimal digits of @p n at the width of the order
- * @p order: a digit for each 4 of the 2^order bits of a sequence. A number
- * that is wider is returned with all its digits, and so is a number of an
- * order under 2, which is the order of no sequence.
+/* The digits of a number of up to 256 bits and a NUL, for a refusal. */
+struct debruijn_plugin_text {
+	char text[80];
+};
+
+/* Returns the digits of @p n for a refusal: in decimal if @p order is 0,
+ * else in hexadecimal at the width of the order @p order, a digit for each
+ * 4 of the 2^order bits of a sequence, or one digit for an order under 2,
+ * which is the order of no sequence. A wider number has all its digits.
  */
-static struct numeral_text
-debruijn_plugin_hex (struct debruijn_wide const *n,
-                     unsigned                    order)
+static struct debruijn_plugin_text
+debruijn_plugin_text (struct debruijn_wide const *n,
+                      unsigned                    order)
 {
-	return numeral_digits(n->limb, 4, order >= DEBRUIJN_MIN_ORDER ? 1U << order >> 2U : 1U);
+	struct debruijn_plugin_text ret = {};
+	dstr_auto text = DSTR_INIT;
+	unsigned const digits = order >= DEBRUIJN_MIN_ORDER ? 1U << order >> 2U : 1U;
+	if (!numeral_print(n->limb, DEBRUIJN_WIDE_LIMBS, order ? 16 : 10, order ? digits : 0, &text))
+		memcpy(ret.text, dstr_get(&text), dstr_len(&text) < sizeof ret.text
+		                                  ? dstr_len(&text) : sizeof ret.text - 1);
+	return ret;
+}
+
+/* Returns the field of the sequence @p seq of the order @p order, from 2 to
+ * 8, at the width of the order, in the form @p form, then @p sep.
+ */
+static struct pipe_field
+debruijn_plugin_seq (struct debruijn_wide const *seq,
+                     unsigned                    order,
+                     uint16_t                    form,
+                     uint16_t                    sep)
+{
+	return pipe_number(seq->limb, order > 6U ? (size_t)1 << (order - 6U) : 1, form, 1U << order,
+	                   sep);
+}
+
+/* Ends the call of @p slot after its output, with the error @p e of a
+ * function that wrote records, if any, as mcp_slot_records() does. A call
+ * that a refusal has ended stays as it is.
+ */
+static void
+debruijn_plugin_end (struct mcp_slot *slot,
+                     int              e)
+{
+	static_assert(TOOL_OUTPUT_MAX == 16U << 20, "the size in the text");
+	if (e == EFBIG)
+		mcp_slot_tell(slot, CSTR_VIEW("The output would be over 16 MiB."), TOOL_FAILED);
+	else if (e)
+		mcp_slot_fail(slot, e);
+	else
+		mcp_slot_finish(slot, 0);
 }
 
 /* Reads the address @p text, 1 to 6 masks with a dot between two, each a
@@ -346,7 +380,7 @@ debruijn_plugin_no_sequence (struct mcp_slot            *slot,
                              unsigned                    order,
                              uint64_t                    line)
 {
-	struct numeral_text const hex = debruijn_plugin_hex(seq, order);
+	struct debruijn_plugin_text const hex = debruijn_plugin_text(seq, order < 2U ? 1U : order);
 	if (order >= DEBRUIJN_MIN_ORDER)
 		debruijn_plugin_refuse(slot, line, "0x%s is no sequence of order %u.", hex.text, order);
 	else
@@ -494,7 +528,7 @@ debruijn_plugin_ordered (unsigned                    order,
  * is no sequence of the order @p order.
  */
 static int
-debruijn_plugin_expand (struct plugin_out          *out,
+debruijn_plugin_expand (struct mcp_slot            *slot,
                         struct debruijn_wide const *seq,
                         unsigned                    order,
                         uint64_t                    mask)
@@ -502,15 +536,15 @@ debruijn_plugin_expand (struct plugin_out          *out,
 	struct debruijn_wide child;
 	if (debruijn_plugin_child(&child, seq, order, mask))
 		return EINVAL;
-	debruijn_plugin_line(out, "0x%s\n", debruijn_plugin_hex(&child, order + 1U).text);
-	return 0;
+	struct pipe_field const field = debruijn_plugin_seq(&child, order + 1U, PIPE_0X, 0);
+	return mcp_slot_emit(slot, &field, 1);
 }
 
 /* collapse: the parent of @p seq and the mask of @p seq in the parent.
  * Returns 0 or EINVAL, as expand.
  */
 static int
-debruijn_plugin_collapse (struct plugin_out          *out,
+debruijn_plugin_collapse (struct mcp_slot            *slot,
                           struct debruijn_wide const *seq,
                           unsigned                    order)
 {
@@ -518,14 +552,16 @@ debruijn_plugin_collapse (struct plugin_out          *out,
 	uint64_t mask;
 	if (debruijn_plugin_parent(&parent, &mask, seq, order))
 		return EINVAL;
-	debruijn_plugin_line(out, "0x%s %" PRIu64 "\n", debruijn_plugin_hex(&parent, order - 1U).text,
-	                     mask);
-	return 0;
+	struct pipe_field const fields[] = {
+		debruijn_plugin_seq(&parent, order - 1U, PIPE_0X, ' '),
+		pipe_number(&mask, 1, PIPE_DEC, 0, 0),
+	};
+	return mcp_slot_emit(slot, fields, array_size(fields));
 }
 
 /* rank: the rank of @p seq. Returns 0 or EINVAL, as expand. */
 static int
-debruijn_plugin_rank (struct plugin_out          *out,
+debruijn_plugin_rank (struct mcp_slot            *slot,
                       struct debruijn_wide const *seq,
                       unsigned                    order)
 {
@@ -535,12 +571,11 @@ debruijn_plugin_rank (struct plugin_out          *out,
 	 * wide library, as in debruijn_plugin_ordered(). */
 	int const e = order >= DEBRUIJN_MAX_ORDER ? debruijn_wide_rank(&rank, seq, order)
 	                                          : debruijn_rank(&narrow, seq->limb[0], order);
-	if (e == EINVAL)
-		return EINVAL;
+	if (e)
+		return e;
 	rank.limb[0] += narrow;
-	out->e = e;
-	debruijn_plugin_line(out, "%s\n", numeral_decimal(rank.limb).text);
-	return 0;
+	struct pipe_field const field = pipe_number(rank.limb, DEBRUIJN_WIDE_LIMBS, PIPE_DEC, 0, 0);
+	return mcp_slot_emit(slot, &field, 1);
 }
 
 /* Collapses @p seq of the order @p order, from 2 to 8, down to the root.
@@ -569,7 +604,7 @@ debruijn_plugin_ancestors (struct debruijn_wide const *seq,
  * 17.09af.04653adf. Returns 0 or EINVAL, as expand.
  */
 static int
-debruijn_plugin_path (struct plugin_out          *out,
+debruijn_plugin_path (struct mcp_slot            *slot,
                       struct debruijn_wide const *seq,
                       unsigned                    order)
 {
@@ -577,47 +612,66 @@ debruijn_plugin_path (struct plugin_out          *out,
 	uint64_t masks[DEBRUIJN_PLUGIN_DEPTH];
 	if (debruijn_plugin_ancestors(seq, order, seqs, masks))
 		return EINVAL;
+	struct pipe_field fields[DEBRUIJN_PLUGIN_DEPTH];
+	size_t n = 0;
 	for (unsigned i = DEBRUIJN_MIN_ORDER + 1; i <= order; ++i)
-		debruijn_plugin_line(out, "%s%c",
-		                     debruijn_plugin_hex(&seqs[i - DEBRUIJN_MIN_ORDER], i).text,
-		                     i < order ? '.' : '\n');
-	return 0;
+		fields[n++] = debruijn_plugin_seq(&seqs[i - DEBRUIJN_MIN_ORDER], i, PIPE_HEX,
+		                                  i < order ? '.' : 0);
+	return mcp_slot_emit(slot, fields, n);
 }
 
-/* Appends the address of @p seq of the order @p order and a newline to the
- * output @p out, and nothing for the root, whose address is empty. Returns
- * 0 or EINVAL.
+/* Stores at @p fields the fields of the address of @p seq of the order
+ * @p order: its masks, in @p masks, with a dot between two, none for the
+ * root, whose address is empty. Stores their number in @p *n. Returns 0 or
+ * EINVAL.
  */
 static int
-debruijn_plugin_locate (struct plugin_out          *out,
-                        struct debruijn_wide const *seq,
-                        unsigned                    order)
+debruijn_plugin_locate (struct debruijn_wide const *seq,
+                        unsigned                    order,
+                        uint64_t                    masks[static DEBRUIJN_PLUGIN_DEPTH],
+                        struct pipe_field          *fields,
+                        size_t                     *n)
 {
 	struct debruijn_wide seqs[DEBRUIJN_PLUGIN_DEPTH + 1];
-	uint64_t masks[DEBRUIJN_PLUGIN_DEPTH];
 	int const e = debruijn_plugin_ancestors(seq, order, seqs, masks);
 	if (e)
 		return e;
-	unsigned const n = order - DEBRUIJN_MIN_ORDER;
-	for (unsigned i = 0; i < n; ++i)
-		debruijn_plugin_line(out, "%" PRIu64 "%c", masks[i], i + 1 < n ? '.' : '\n');
+	*n = order - DEBRUIJN_MIN_ORDER;
+	for (size_t i = 0; i < *n; ++i)
+		fields[i] = pipe_number(&masks[i], 1, PIPE_DEC, 0, i + 1 < *n ? '.' : 0);
 	return 0;
 }
 
-/* Appends a row of unrank and ordered to the output @p arg: @p seq, a space
- * and the address of @p seq, or the root alone. Returns 0, EINVAL or the
- * error of the output.
+/* address: the address of @p seq. Returns 0 or EINVAL, as expand. */
+static int
+debruijn_plugin_address_of (struct mcp_slot            *slot,
+                            struct debruijn_wide const *seq,
+                            unsigned                    order)
+{
+	uint64_t masks[DEBRUIJN_PLUGIN_DEPTH];
+	struct pipe_field fields[DEBRUIJN_PLUGIN_DEPTH];
+	size_t n = 0;
+	int const e = debruijn_plugin_locate(seq, order, masks, fields, &n);
+	return e ? e : mcp_slot_emit(slot, fields, n);
+}
+
+/* Writes a row of unrank and ordered to the output of the call in the slot
+ * @p arg: @p seq, a space and the address of @p seq, or the root alone.
+ * Returns 0, EINVAL or the error of mcp_slot_emit().
  */
 static int
 debruijn_plugin_row (struct debruijn_wide const *seq,
                      unsigned                    order,
                      void                       *arg)
 {
-	struct plugin_out *out = arg;
-	debruijn_plugin_line(out, "0x%s%c", debruijn_plugin_hex(seq, order).text,
-	                     order == DEBRUIJN_MIN_ORDER ? '\n' : ' ');
-	int e = debruijn_plugin_locate(out, seq, order);
-	return e ? e : out->e;
+	uint64_t masks[DEBRUIJN_PLUGIN_DEPTH];
+	struct pipe_field fields[1 + DEBRUIJN_PLUGIN_DEPTH];
+	size_t n = 0;
+	int const e = debruijn_plugin_locate(seq, order, masks, fields + 1, &n);
+	if (e)
+		return e;
+	fields[0] = debruijn_plugin_seq(seq, order, PIPE_0X, n ? ' ' : 0);
+	return mcp_slot_emit(arg, fields, 1 + n);
 }
 
 /* Stores @p seq in the struct debruijn_wide at @p arg: the sequence at a
@@ -637,7 +691,7 @@ debruijn_plugin_store (struct debruijn_wide const *seq,
  * @p limit of them. Returns 0 or EINVAL, as expand.
  */
 static int
-debruijn_plugin_children (struct plugin_out          *out,
+debruijn_plugin_children (struct mcp_slot            *slot,
                           struct debruijn_wide const *seq,
                           unsigned                    order,
                           uint64_t                    first,
@@ -656,13 +710,16 @@ debruijn_plugin_children (struct plugin_out          *out,
 	/* The masks of a seed of order 7 are 2^63. */
 	uint64_t const all = debruijn_plugin_masks(order) + 1U;
 	uint64_t const end = first < all && limit < all - first ? first + limit : all;
-	for (uint64_t mask = first; !out->e && mask < end; ++mask) {
+	for (uint64_t mask = first; !e && mask < end; ++mask) {
 		struct debruijn_wide child = {};
-		out->e = narrow ? debruijn_generate(&child.limb[0], &seed, (unsigned)mask)
-		                : debruijn_wide_generate(&child, &wide, mask);
-		debruijn_plugin_line(out, "0x%s\n", debruijn_plugin_hex(&child, order + 1U).text);
+		e = narrow ? debruijn_generate(&child.limb[0], &seed, (unsigned)mask)
+		           : debruijn_wide_generate(&child, &wide, mask);
+		struct pipe_field const field = debruijn_plugin_seq(&child, order + 1U, PIPE_0X, 0);
+		if (!e)
+			e = mcp_slot_emit(slot, &field, 1);
 	}
-	return 0;
+	/* A sequence that made a seed has children. */
+	return e == EINVAL ? ENOMEM : e;
 }
 
 /* The orders of the tool: X(order). windows and cycles are a switch over
@@ -675,8 +732,8 @@ debruijn_plugin_children (struct plugin_out          *out,
 static_assert(DEBRUIJN_MIN_ORDER == 2 && DEBRUIJN_WIDE_MAX_ORDER == 8, "the list of orders");
 
 /* The body of debruijn_plugin_windows() for the order @p order. */
-static force_inline void
-debruijn_plugin_windows_ (struct plugin_out          *out,
+static force_inline int
+debruijn_plugin_windows_ (struct mcp_slot            *slot,
                           struct debruijn_wide const *seq,
                           unsigned                    order)
 {
@@ -684,29 +741,35 @@ debruijn_plugin_windows_ (struct plugin_out          *out,
 	 * leave its limbs in registers. */
 	struct debruijn_wide const copy = *seq;
 	unsigned const bits = 1U << order;
-	for (unsigned index = 0; index < bits; ++index)
-		debruijn_plugin_line(out, "%u\n", debruijn_wide_window(&copy, order, index));
+	int e = 0;
+	for (unsigned index = 0; !e && index < bits; ++index) {
+		uint64_t const value = debruijn_wide_window(&copy, order, index);
+		struct pipe_field const field = pipe_number(&value, 1, PIPE_DEC, 0, 0);
+		e = mcp_slot_emit(slot, &field, 1);
+	}
+	return e;
 }
 
 /* windows: for each bit index of @p seq, from 0, the least significant
  * bit, the value of the @p order bits from the index up
  * (debruijn_wide_window()). The sequence can be in any rotation.
  */
-static void
-debruijn_plugin_windows (struct plugin_out          *out,
+static int
+debruijn_plugin_windows (struct mcp_slot            *slot,
                          struct debruijn_wide const *seq,
                          unsigned                    order)
 {
 	switch (order) {
-	#define DEBRUIJN_PLUGIN_CASE(n) case n: debruijn_plugin_windows_(out, seq, n); break;
+	#define DEBRUIJN_PLUGIN_CASE(n) case n: return debruijn_plugin_windows_(slot, seq, n);
 	DEBRUIJN_PLUGIN_ORDER_LIST(DEBRUIJN_PLUGIN_CASE)
 	#undef DEBRUIJN_PLUGIN_CASE
 	}
+	return 0;
 }
 
 /* The body of debruijn_plugin_cycles() for the order @p order. */
-static force_inline void
-debruijn_plugin_cycles_ (struct plugin_out          *out,
+static force_inline int
+debruijn_plugin_cycles_ (struct mcp_slot            *slot,
                          struct debruijn_wide const *seq,
                          unsigned                    order,
                          unsigned                    rot)
@@ -714,16 +777,21 @@ debruijn_plugin_cycles_ (struct plugin_out          *out,
 	/* A copy that the output cannot change, as in windows. */
 	struct debruijn_wide const copy = *seq;
 	unsigned const bits = 1U << order;
-	/* A set bit of left is an index that is in no cycle yet. */
+	/* A set bit of left is an index that is in no cycle yet. A cycle is a
+	 * record of its indexes. */
 	struct debruijn_wide left;
 	numeral_ones(left.limb, DEBRUIJN_WIDE_LIMBS, bits);
-	for (unsigned limb = 0; limb < (bits + 63U) >> 6U; ) {
+	uint64_t indexes[1U << DEBRUIJN_WIDE_MAX_ORDER];
+	struct pipe_field fields[1U << DEBRUIJN_WIDE_MAX_ORDER];
+	int e = 0;
+	for (unsigned limb = 0; !e && limb < (bits + 63U) >> 6U; ) {
 		if (!left.limb[limb]) {
 			++limb;
 			continue;
 		}
 		/* The smallest index that is in no cycle starts a cycle. */
 		unsigned index = limb << 6U | stdc_trailing_zeros(left.limb[limb]);
+		size_t n = 0;
 		bool more;
 		do {
 			debruijn_wide_clear(left.limb, index);
@@ -734,10 +802,14 @@ debruijn_plugin_cycles_ (struct plugin_out          *out,
 			/* The cycle is complete if the next index is in a cycle
 			 * already: it is the index where the cycle started. */
 			more = debruijn_wide_test(left.limb, next);
-			debruijn_plugin_line(out, "%u%c", index, more ? ' ' : '\n');
+			indexes[n] = index;
+			fields[n] = pipe_number(&indexes[n], 1, PIPE_DEC, 0, more ? ' ' : 0);
+			++n;
 			index = next;
 		} while (more);
+		e = mcp_slot_emit(slot, fields, n);
 	}
+	return e;
 }
 
 /* cycles: the cycles of the bit indexes of @p seq after a rotation to the
@@ -749,17 +821,18 @@ debruijn_plugin_cycles_ (struct plugin_out          *out,
  * indexes in the order of the reading, from the smallest index that is in
  * no line before it.
  */
-static void
-debruijn_plugin_cycles (struct plugin_out          *out,
+static int
+debruijn_plugin_cycles (struct mcp_slot            *slot,
                         struct debruijn_wide const *seq,
                         unsigned                    order,
                         unsigned                    rot)
 {
 	switch (order) {
-	#define DEBRUIJN_PLUGIN_CASE(n) case n: debruijn_plugin_cycles_(out, seq, n, rot); break;
+	#define DEBRUIJN_PLUGIN_CASE(n) case n: return debruijn_plugin_cycles_(slot, seq, n, rot);
 	DEBRUIJN_PLUGIN_ORDER_LIST(DEBRUIJN_PLUGIN_CASE)
 	#undef DEBRUIJN_PLUGIN_CASE
 	}
+	return 0;
 }
 
 /* Stores the JSON integer @p val in @p *n and returns 0 if it is from 0 to
@@ -795,7 +868,7 @@ debruijn_plugin_whole (struct json_object   *val,
 	int const e = numeral_read(n->limb, DEBRUIJN_WIDE_LIMBS, &(size_t){0}, jb_view(val), 0, 0);
 	if (e != ERANGE)
 		return e ? EINVAL : 0;
-	numeral_ones(n->limb, DEBRUIJN_WIDE_LIMBS, NUMERAL_BITS);
+	numeral_ones(n->limb, DEBRUIJN_WIDE_LIMBS, 64 * DEBRUIJN_WIDE_LIMBS);
 	return 0;
 }
 
@@ -836,7 +909,7 @@ debruijn_plugin_upto (struct mcp_slot            *slot,
 		return debruijn_plugin_cut(slot, of, arg) ? EINVAL : 0;
 	mcp_slot_tellf(slot, TOOL_FAILED, "The %s argument must be a whole number from 0 to %s for "
 	               "order %u.", debruijn_plugin_arg_names[arg].data,
-	               numeral_decimal(max->limb).text, order);
+	               debruijn_plugin_text(max, 0).text, order);
 	return EINVAL;
 }
 
@@ -873,8 +946,7 @@ debruijn_plugin_rule_takes (struct debruijn_plugin_rule const *rule,
 
 /* A call of an action. A call with input keeps it for its later steps. */
 struct debruijn_plugin_call {
-	struct plugin_out    out;     /* the output and the slot of the call */
-	struct plugin_in     in;      /* the lines of input, if any */
+	struct mcp_slot     *slot;    /* the slot of the call */
 	struct debruijn_wide number;  /* the mask of expand or the rot of
 	                                 cycles. One that is no whole number
 	                                 is 2^256 - 1, over every range. */
@@ -899,7 +971,7 @@ debruijn_plugin_check (struct debruijn_plugin_call const *c,
 {
 	static_assert(JB_UINT_MAX == UINT64_C(18446744073709551614), "the text");
 	struct debruijn_plugin_rule const *const rule = &debruijn_plugin_rules[c->action];
-	struct mcp_slot *const slot = c->out.slot;
+	struct mcp_slot *const slot = c->slot;
 	if (rule->needs & (A(MASK) | A(ROT))) {
 		bool const mask = rule->needs & A(MASK);
 		struct debruijn_wide const max = {
@@ -908,7 +980,7 @@ debruijn_plugin_check (struct debruijn_plugin_call const *c,
 		if (debruijn_plugin_over(&c->number, &max)) {
 			debruijn_plugin_refuse(slot, line, "The %s argument must be a whole number from "
 			                       "0 to %s for order %u.", mask ? "mask" : "rot",
-			                       numeral_decimal(max.limb).text, order);
+			                       debruijn_plugin_text(&max, 0).text, order);
 			return EINVAL;
 		}
 	}
@@ -943,82 +1015,84 @@ debruijn_plugin_act (struct debruijn_plugin_call *c,
 	/* An order that was computed from seq or addr can be outside the
 	 * orders of the action. */
 	if (!c->order && (order < rule->low || order > rule->high)) {
-		debruijn_plugin_refuse(c->out.slot, line, "0x%s is a sequence of order %u, and %s "
+		debruijn_plugin_refuse(c->slot, line, "0x%s is a sequence of order %u, and %s "
 		                       "takes the orders %u to %u.",
-		                       debruijn_plugin_hex(seq, order).text, order,
+		                       debruijn_plugin_text(seq, order).text, order,
 		                       debruijn_plugin_action_names[c->action].data, rule->low,
 		                       rule->high);
 		return EINVAL;
 	}
 	if (debruijn_plugin_check(c, order, line))
 		return EINVAL;
-	struct plugin_out *const out = &c->out;
+	struct mcp_slot *const slot = c->slot;
 	int e = 0;
 	switch ((enum debruijn_plugin_action)c->action) {
 	case DEBRUIJN_PLUGIN_EXPAND:
-		e = debruijn_plugin_expand(out, normal, order, c->number.limb[0]);
+		e = debruijn_plugin_expand(slot, normal, order, c->number.limb[0]);
 		break;
 	case DEBRUIJN_PLUGIN_COLLAPSE:
-		e = debruijn_plugin_collapse(out, normal, order);
+		e = debruijn_plugin_collapse(slot, normal, order);
 		break;
 	case DEBRUIJN_PLUGIN_PATH:
-		e = debruijn_plugin_path(out, normal, order);
+		e = debruijn_plugin_path(slot, normal, order);
 		break;
 	case DEBRUIJN_PLUGIN_ADDRESS:
-		e = debruijn_plugin_locate(out, normal, order);
+		e = debruijn_plugin_address_of(slot, normal, order);
 		break;
 	case DEBRUIJN_PLUGIN_CHILDREN:
 		/* A mask is under 2^63, so a first of more than 64 bits is past
 		 * the last mask, as UINT64_MAX is. */
-		e = debruijn_plugin_children(out, normal, order,
+		e = debruijn_plugin_children(slot, normal, order,
 		                             numeral_width(c->first.limb, DEBRUIJN_WIDE_LIMBS) > 64U
 		                             ? UINT64_MAX : c->first.limb[0],
 		                             c->limit);
 		break;
 	case DEBRUIJN_PLUGIN_WINDOWS:
-		debruijn_plugin_windows(out, seq, order);
+		e = debruijn_plugin_windows(slot, seq, order);
 		break;
 	case DEBRUIJN_PLUGIN_CYCLES:
-		debruijn_plugin_cycles(out, seq, order, (unsigned)c->number.limb[0]);
+		e = debruijn_plugin_cycles(slot, seq, order, (unsigned)c->number.limb[0]);
 		break;
 	case DEBRUIJN_PLUGIN_RANK:
-		e = debruijn_plugin_rank(out, normal, order);
+		e = debruijn_plugin_rank(slot, normal, order);
 		break;
 	case DEBRUIJN_PLUGIN_UNRANK:
 	case DEBRUIJN_PLUGIN_ORDERED:
 	case DEBRUIJN_PLUGIN_ACTIONS:
 		break;
 	}
-	if (e)
-		debruijn_plugin_no_sequence(c->out.slot, normal, order, line);
+	if (e == EINVAL)
+		debruijn_plugin_no_sequence(slot, normal, order, line);
 	return e;
 }
 
-/* Reads the sequence @p text, the argument seq if @p line is 0, else the
- * item of the line @p line of input, and writes the output of the action
- * of the call @p call for it. This is the plugin_in_fn of a call with
- * input (src/plugin_in.h). Returns 0, or ends the call with a refusal and
- * returns EINVAL.
+/* Reads the sequence of the first of the @p n fields at @p fields, the
+ * argument seq if @p line is 0, else the record of the line @p line of the
+ * input, and writes the output of the action of the call @p call for it.
+ * This is the mcp_record_fn of a call with input. Returns 0, the error of
+ * mcp_slot_emit(), or EINVAL after it has ended the call with a refusal.
  */
 static int
-debruijn_plugin_item (void             *call,
-                      struct cstr_view  text,
-                      uint64_t          line)
+debruijn_plugin_item (void                    *call,
+                      struct pipe_field const *fields,
+                      size_t                   n,
+                      uint64_t                 line)
 {
 	struct debruijn_plugin_call *const c = call;
+	(void)n;
 	/* A sequence of order n is 2^n bits long. Without order, the place of
 	 * the sign bit of a negative number is unknown. */
 	struct debruijn_wide seq = {};
-	int const e = numeral_read(seq.limb, DEBRUIJN_WIDE_LIMBS, &(size_t){0}, text, 0,
-	                           c->order ? 1U << c->order : 0);
+	int const e = pipe_field_number(&fields[0], seq.limb, DEBRUIJN_WIDE_LIMBS, &(size_t){0},
+	                                c->order ? 1U << c->order : 0);
 	if (e) {
-		debruijn_plugin_no_number(c->out.slot, e, line);
+		debruijn_plugin_no_number(c->slot, e, line);
 		return EINVAL;
 	}
 	unsigned const order = c->order ? c->order : debruijn_plugin_order(&seq);
 	struct debruijn_wide normal = seq;
 	if (order < DEBRUIJN_MIN_ORDER || debruijn_plugin_normalize(&normal, order)) {
-		debruijn_plugin_no_sequence(c->out.slot, &seq, order, line);
+		debruijn_plugin_no_sequence(c->slot, &seq, order, line);
 		return EINVAL;
 	}
 	return debruijn_plugin_act(c, &seq, &normal, order, line);
@@ -1031,7 +1105,7 @@ debruijn_plugin_step (struct mcp_slot *slot)
 	void **own = mcp_slot_own(slot);
 	struct debruijn_plugin_call *const c = own ? *own : nullptr;
 	if (c)
-		(void)plugin_in_slice(&c->in, &c->out, debruijn_plugin_item, c);
+		(void)mcp_slot_records(slot, debruijn_plugin_item, c);
 }
 
 /* The drop() of the kind: frees the call of @p slot. */
@@ -1042,7 +1116,6 @@ debruijn_plugin_drop (struct mcp_slot *slot)
 	if (!own || !*own)
 		return;
 	struct debruijn_plugin_call *c = *own;
-	plugin_in_fini(&c->in);
 	free(c);
 	*own = nullptr;
 }
@@ -1221,7 +1294,7 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 	/* The numbers of the action. debruijn_plugin_check() compares them
 	 * with the ranges of the order of each sequence. */
 	struct debruijn_plugin_call c = {
-		.out    = plugin_out(slot),
+		.slot   = slot,
 		.order  = order,
 		.limit  = DEBRUIJN_PLUGIN_LIMIT,
 		.action = (uint32_t)action,
@@ -1230,7 +1303,7 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 	enum debruijn_plugin_arg const arg = needs & A(MASK) ? DEBRUIJN_PLUGIN_ARG_MASK
 	                                                     : DEBRUIJN_PLUGIN_ARG_ROT;
 	if ((needs & (A(MASK) | A(ROT))) && debruijn_plugin_whole(of[arg], &c.number))
-		numeral_ones(c.number.limb, DEBRUIJN_WIDE_LIMBS, NUMERAL_BITS);
+		numeral_ones(c.number.limb, DEBRUIJN_WIDE_LIMBS, 64 * DEBRUIJN_WIDE_LIMBS);
 	if ((seen & A(LIMIT)) && debruijn_plugin_uint(of[DEBRUIJN_PLUGIN_ARG_LIMIT], rule->cap,
 	                                              &c.limit))
 		c.limit = 0;
@@ -1245,15 +1318,14 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 			return;
 		}
 		*call = c;
-		call->in = plugin_in(of[DEBRUIJN_PLUGIN_ARG_INPUT]);
 		*mcp_slot_own(slot) = call;
-		if (plugin_in_slice(&call->in, &call->out, debruijn_plugin_item, call))
+		if (mcp_slot_records(slot, debruijn_plugin_item, call))
 			(void)mcp_slot_park(slot);
 		return;
 	}
 	if (needs & A(SEQ)) {
-		if (!debruijn_plugin_item(&c, jb_view(of[DEBRUIJN_PLUGIN_ARG_SEQ]), 0))
-			plugin_out_end(&c.out);
+		struct pipe_field const field = pipe_text(jb_view(of[DEBRUIJN_PLUGIN_ARG_SEQ]), 0);
+		debruijn_plugin_end(slot, debruijn_plugin_item(&c, &field, 1, 0));
 		return;
 	}
 	/* normal is the sequence of addr, or the sequence at rank. */
@@ -1283,8 +1355,9 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 			return;
 		/* rank prints the argument rank and reads no sequence. */
 		if (action == DEBRUIJN_PLUGIN_RANK) {
-			debruijn_plugin_line(&c.out, "%s\n", numeral_decimal(rank.limb).text);
-			plugin_out_end(&c.out);
+			struct pipe_field const field = pipe_number(rank.limb, DEBRUIJN_WIDE_LIMBS,
+			                                            PIPE_DEC, 0, 0);
+			debruijn_plugin_end(slot, mcp_slot_emit(slot, &field, 1));
 			return;
 		}
 		int const e = debruijn_plugin_ordered(order, &rank, 1, debruijn_plugin_store, &normal);
@@ -1293,21 +1366,18 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 			return;
 		}
 		if (action == DEBRUIJN_PLUGIN_UNRANK) {
-			c.out.e = debruijn_plugin_row(&normal, order, &c.out);
-			plugin_out_end(&c.out);
+			debruijn_plugin_end(slot, debruijn_plugin_row(&normal, order, slot));
 			return;
 		}
 	} else {
 		/* ordered, the one action without a sequence. */
 		if (debruijn_plugin_check(&c, order, 0))
 			return;
-		c.out.e = debruijn_plugin_ordered(order, &c.first, c.limit, debruijn_plugin_row,
-		                                  &c.out);
-		plugin_out_end(&c.out);
+		debruijn_plugin_end(slot, debruijn_plugin_ordered(order, &c.first, c.limit,
+		                                                  debruijn_plugin_row, slot));
 		return;
 	}
-	if (!debruijn_plugin_act(&c, &normal, &normal, order, 0))
-		plugin_out_end(&c.out);
+	debruijn_plugin_end(slot, debruijn_plugin_act(&c, &normal, &normal, order, 0));
 }
 
 #undef A

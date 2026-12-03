@@ -14,6 +14,7 @@
 #include "cstr_view.h"
 #include "export.h"
 #include "loop_export.h"
+#include "pipe.h"
 #include "tool.h"
 
 struct blocker;
@@ -303,6 +304,58 @@ extern struct child *
 mcp_slot_spawn (struct mcp_slot        *slot,
                 struct child_cmd const *cmd,
                 int                    *e);
+
+/** The fields of a record that mcp_slot_records() passes, at most. */
+enum { MCP_FIELDS = 16 };
+
+/**
+ * A function of a kind that takes a record of the input of the call
+ * @p call: the @p n fields at @p fields, at most MCP_FIELDS, views that stay
+ * valid until the function returns. @p line is the place of the record in
+ * the input, from 1: the line of the text of the argument input, or the
+ * record of the pipe of the call before in a pipeline, which printed as
+ * that line. The function writes the records of its results with
+ * mcp_slot_emit(). Returns 0, or an error number: the error of
+ * mcp_slot_emit(), or any error after the function has ended the call, as
+ * a refusal of the record does.
+ */
+typedef int mcp_record_fn (void                    *call,
+                           struct pipe_field const *fields,
+                           size_t                   n,
+                           uint64_t                 line);
+
+/**
+ * Appends the record of the @p n fields at @p fields to the output of the
+ * call in @p slot. askai prints the record as a line of the output of the
+ * call (pipe_print() of src/pipe.h). Returns 0, EFAULT for nullptr, EINVAL
+ * if the call has ended or for a field that pipe_append() refuses, EFBIG if
+ * the output would grow past TOOL_OUTPUT_MAX, or ENOMEM.
+ */
+EXPORT
+extern int
+mcp_slot_emit (struct mcp_slot         *slot,
+               struct pipe_field const *fields,
+               size_t                   n);
+
+/**
+ * Runs @p fn with @p call for the records of the input of the call in
+ * @p slot, which are the lines of the text of its argument input split into
+ * text fields (pipe_split() of src/pipe.h). A line without a field is no
+ * record. A call without the argument input has no records. The function
+ * returns:
+ * - at the end of the input, after it has ended the call with its output;
+ * - when @p fn returns an error: if the call has not ended, the function
+ *   ends it, with a text for EFBIG, else as mcp_slot_fail() does;
+ * - after a quarter of a millisecond, or once it has split LOOP_STEP_PARSE
+ *   bytes of text, after it has queued the step() of the kind of the call,
+ *   which calls the function again.
+ * Returns true if the call goes on, and false if it has ended.
+ */
+EXPORT
+extern bool
+mcp_slot_records (struct mcp_slot *slot,
+                  mcp_record_fn   *fn,
+                  void            *call);
 
 /** Returns the call's instance: the bytes that instance_init() of the
  *  tool's plugin initialized for the call's user on the call's loop

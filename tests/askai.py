@@ -22150,7 +22150,7 @@ def check_bfft(binary, up, bfft):
             assert [t["name"] for t in tools] == ["ask_ai", "bfft"], tools
             schema = tools[1]["inputSchema"]
             assert schema["properties"]["action"]["enum"] == ["enc", "dec", "reenc", "rev"] and \
-                schema["properties"]["bits"]["enum"] == [2, 4, 8, 16, 32, 64, 128, 256] and \
+                schema["properties"]["bits"]["maximum"] == 1 << 27 and \
                 schema["required"] == ["action", "bits"] and \
                 schema["additionalProperties"] is False and \
                 schema["properties"]["offset"]["description"] == OFFSET_ABOUT, schema
@@ -22167,7 +22167,7 @@ def check_bfft(binary, up, bfft):
             assert ok(ai, action="rev", bits=2, n=1) == "0x2\n"
             # Each action at each width, for numbers in each notation.
             rng = random.Random(7)
-            for bits in (2, 4, 8, 16, 32, 64, 128, 256):
+            for bits in (2, 4, 8, 16, 32, 64, 128, 256, 512, 4096):
                 numbers = [0, (1 << bits) - 1] + [rng.getrandbits(bits) for _ in range(6)]
                 for action, model in models.items():
                     for k, v in enumerate(numbers):
@@ -22210,10 +22210,18 @@ def check_bfft(binary, up, bfft):
             # Refusals.
             assert refused(ai, action="fft", bits=8, n=1) == \
                 "The action argument must be one of: enc, dec, reenc, rev."
-            for bits in (None, 0, 1, 3, 12, 512, "8"):
+            for bits in (None, 0, 1, 3, 12, 1 << 28, "8"):
                 assert refused(ai, action="enc", n=1, **({} if bits is None else
                                                          {"bits": bits})) == \
-                    "The bits argument must be 2, 4, 8, 16, 32, 64, 128 or 256.", bits
+                    "The bits argument must be a power of two from 2 to 134217728.", bits
+            # A number of 2^20 bits: dec inverts enc, and reenc and rev
+            # are their own inverses.
+            huge = rng.getrandbits(1 << 20) | 1 << ((1 << 20) - 1)
+            for there, back in (("enc", "dec"), ("reenc", "reenc"), ("rev", "rev")):
+                once = ok(ai, action=there, bits=1 << 20, n=hex(huge))
+                assert len(once) == 2 + (1 << 18) + 1 and once != hexa(huge, 1 << 20), there
+                assert ok(ai, action=back, bits=1 << 20, n=once.strip()) == \
+                    hexa(huge, 1 << 20), there
             for numbers in ({}, {"n": 1, "input": "1"}):
                 assert refused(ai, action="enc", bits=8, **numbers) == \
                     "Pass one number in n or lines in input.", numbers

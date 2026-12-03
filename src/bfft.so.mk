@@ -1,9 +1,8 @@
 override SRC_bfft.so := \
   bfft_plugin.c         \
   bfft.c                \
+  dstr.c                \
   numeral.c             \
-  plugin_in.c           \
-  plugin_out.c          \
   util.c
 
 # A plugin has no constructor and no writable data of its own (plugin.h).

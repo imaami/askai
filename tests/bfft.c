@@ -9,10 +9,17 @@
 #include "../src/bfft.h"
 #include "check.h"
 
-/* A number of the tests: BFFT_LIMBS limbs. */
+/* The widest number that the tests compare with the transform of each
+ * bit, in limbs. */
+enum { LIMBS = 64 };
+
+/* A number of the tests. */
 struct number {
-	uint64_t limb[BFFT_LIMBS];
+	uint64_t limb[LIMBS];
 };
+
+/* The scratch of the transforms. */
+static uint64_t scratch[1 << 14];
 
 static uint64_t
 next (uint64_t *state)
@@ -112,12 +119,12 @@ same (struct number const *a,
 
 /* The transforms of a number of up to 64 bits. */
 static uint64_t
-word (void   (*fn)(uint64_t *, unsigned),
-      uint64_t d,
-      unsigned bits)
+word (bfft_fn  *fn,
+      uint64_t  d,
+      unsigned  bits)
 {
 	struct number n = { { d } };
-	fn(n.limb, bits);
+	fn(n.limb, bits, scratch);
 	return n.limb[0];
 }
 
@@ -206,10 +213,10 @@ check_outputs (void)
 		} },
 	};
 	for (size_t i = 0; i < sizeof wide / sizeof wide[0]; ++i) {
-		void (*const fn[])(uint64_t *, unsigned) = { bfft_enc, bfft_dec, bfft_reenc, bfft_rev };
+		bfft_fn *const fn[] = { bfft_enc, bfft_dec, bfft_reenc, bfft_rev };
 		for (size_t k = 0; k < 4; ++k) {
 			struct number n = wide[i].n[0];
-			fn[k](n.limb, wide[i].bits);
+			fn[k](n.limb, wide[i].bits, scratch);
 			CHECK(same(&n, &wide[i].n[k + 1]));
 		}
 	}
@@ -220,30 +227,53 @@ static void
 check_widths (void)
 {
 	uint64_t state = 1;
-	for (unsigned bits = 2; bits <= BFFT_BITS; bits <<= 1) {
-		for (unsigned k = 0; k < 300; ++k) {
+	for (unsigned bits = 2; bits <= 64 * LIMBS; bits <<= 1) {
+		for (unsigned k = 0; k < (bits <= 256 ? 300 : 4); ++k) {
 			struct number const n = sample(&state, bits);
 			struct number e = n;
-			bfft_enc(e.limb, bits);
+			bfft_enc(e.limb, bits, scratch);
 			struct number const want = enc_bits(&n, bits);
 			CHECK(same(&e, &want));
-			bfft_dec(e.limb, bits);
+			bfft_dec(e.limb, bits, scratch);
 			CHECK(same(&e, &n));
 			struct number d = n;
-			bfft_dec(d.limb, bits);
-			bfft_enc(d.limb, bits);
+			bfft_dec(d.limb, bits, scratch);
+			bfft_enc(d.limb, bits, scratch);
 			CHECK(same(&d, &n));
 			struct number r = n;
-			bfft_reenc(r.limb, bits);
+			bfft_reenc(r.limb, bits, scratch);
 			struct number const moebius = reenc_bits(&n, bits);
 			CHECK(same(&r, &moebius));
-			bfft_reenc(r.limb, bits);
+			bfft_reenc(r.limb, bits, scratch);
 			CHECK(same(&r, &n));
 			struct number v = n;
-			bfft_rev(v.limb, bits);
+			bfft_rev(v.limb, bits, scratch);
 			struct number const reversed = rev_bits(&n, bits);
 			CHECK(same(&v, &reversed));
 		}
+	}
+}
+
+/* A number of 2^20 bits: dec inverts enc, and reenc and rev are their own
+ * inverses.
+ */
+static void
+check_huge (void)
+{
+	enum { BITS = 1 << 20, HUGE = BITS / 64 };
+	static uint64_t n[HUGE];
+	static uint64_t copy[HUGE];
+	uint64_t state = 3;
+	for (size_t i = 0; i < HUGE; ++i)
+		n[i] = next(&state);
+	memcpy(copy, n, sizeof n);
+	bfft_fn *const there[] = { bfft_enc, bfft_reenc, bfft_rev };
+	bfft_fn *const back[] = { bfft_dec, bfft_reenc, bfft_rev };
+	for (size_t k = 0; k < 3; ++k) {
+		there[k](n, BITS, scratch);
+		CHECK(memcmp(n, copy, sizeof n));
+		back[k](n, BITS, scratch);
+		CHECK(!memcmp(n, copy, sizeof n));
 	}
 }
 
@@ -253,5 +283,6 @@ main (void)
 	check_tables();
 	check_outputs();
 	check_widths();
+	check_huge();
 	return check_report("bfft");
 }

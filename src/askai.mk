@@ -44,6 +44,8 @@ override SRC_askai := \
   notes.c             \
   notes_tool.c        \
   notice.c            \
+  numeral.c           \
+  pipe.c              \
   pipeline.c          \
   plugin.c            \
   policy.c            \
@@ -60,6 +62,7 @@ override SRC_askai := \
   web.c
 
 override LIB_askai := \
+  gmp                 \
   json-c              \
   libcrypto           \
   libcurl             \

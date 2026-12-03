@@ -25,6 +25,7 @@
 
 struct json_object;
 struct mcp_req;
+struct mcp_slot_io;
 struct member;
 struct seen_read;
 struct web_wait;
@@ -85,6 +86,9 @@ struct mcp_slot {
 	                                  nullptr if they are no object; of a
 	                                  job, a copy, for the jobs tool */
 	struct mcp_slot     *of;       /* the job whose output it gives, if any */
+	struct mcp_slot_io  *io;       /* the record input and output of the
+	                                  call (src/mcp_slot.c), if it has
+	                                  any */
 	struct mcp_slot     *nested;   /* the call that it started with
 	                                  mcp_slot_nested_start(), if any,
 	                                  which mcp_slot_drop() frees */
@@ -165,6 +169,20 @@ mcp_slot_reset (struct mcp_slot *slot);
  */
 extern void
 mcp_slot_release (struct mcp_slot *slot);
+
+/** Takes the string of the argument input of @p args, if any, as the input
+ *  of the records that the call in @p slot reads (mcp_slot_records()).
+ *  mcp_slot_start() calls it. Returns 0 or ENOMEM.
+ */
+extern int
+mcp_slot_open (struct mcp_slot    *slot,
+               struct json_object *args);
+
+/** Frees the record input and output of the call in @p slot.
+ *  mcp_slot_release() calls it.
+ */
+extern void
+mcp_slot_shut (struct mcp_slot *slot);
 
 /** Handles the end of the call in @p slot, a nested call: queues the step()
  *  of the call that started it, which reads the end with

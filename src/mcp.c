@@ -1456,6 +1456,7 @@ mcp_slot_release (struct mcp_slot *slot)
 	slot->shows = nullptr;
 	loop_unready(&slot->step);
 	mcp_forget(slot->req->mcp, &slot->call);
+	mcp_slot_shut(slot);
 }
 
 /* Drops the call in @p slot. If the call's own word is set, the call
@@ -4999,6 +5000,8 @@ mcp_slot_start (struct mcp_slot    *slot,
 	struct registry_tool const *tool = mcp_slot_tool(slot);
 	int e = instance_table_get(&mcp->instances, mcp->st->reg->plugins[tool->part].plugin,
 	                           req->principal, req->generation, &slot->inst);
+	if (!e)
+		e = mcp_slot_open(slot, args);
 	if (e == EBUSY)
 		mcp_slot_result(slot, busy, TOOL_FAILED);
 	else if (e)

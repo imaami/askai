@@ -2,9 +2,9 @@
  *
  * Pipes of records between the calls of a pipeline (src/pipeline.h), and
  * records as text. A record is a row of fields. A field is a whole number
- * of any size, in limbs, or a text, and it says how the
- * record prints it: a number in decimal, hexadecimal or binary with at
- * least so many digits, and the byte after the field. A call that reads a
+ * of any size, in limbs, or a text, and it says how the record prints it:
+ * a number in decimal, or in hexadecimal or binary at the width of so many
+ * bits, and the byte after the field. A call that reads a
  * record of a pipe gets views of its fields in the buffer of the pipe, so
  * nothing is copied or converted between the calls of a pipeline.
  *
@@ -48,36 +48,36 @@ struct pipe_field {
 		uint64_t const *limbs;  /**< a number: its limbs, the lowest first */
 		char const     *text;   /**< a text: its bytes */
 	};
-	uint32_t len;     /**< the limbs of a number, or the bytes of a text */
-	uint16_t digits;  /**< the digits that a number prints at least */
-	uint8_t  form;    /**< enum pipe_form */
-	uint8_t  sep;     /**< the byte that prints after the field: ' ', '\t'
-	                       or '.', or 0 after the last field of a record */
+	size_t   len;    /**< the limbs of a number, or the bytes of a text */
+	uint32_t width;  /**< the bits whose digits a number in hexadecimal or
+	                      binary prints at least, with zeros before its own;
+	                      0 for its own digits alone */
+	uint16_t form;   /**< enum pipe_form */
+	uint16_t sep;    /**< the byte that prints after the field: ' ', '\t'
+	                      or '.', or 0 after the last field of a record */
 };
 
 /** Returns a field of the number of @p len limbs at @p limbs, which prints
- *  in the form @p form with at least @p digits digits, then @p sep.
+ *  in the form @p form at the width of @p width bits, then @p sep.
  */
 static const_inline struct pipe_field
 pipe_number (uint64_t const *limbs,
-             uint32_t        len,
-             uint8_t         form,
-             uint16_t        digits,
-             uint8_t         sep)
+             size_t          len,
+             uint16_t        form,
+             uint32_t        width,
+             uint16_t        sep)
 {
 	return (struct pipe_field){
-		.limbs = limbs, .len = len, .digits = digits, .form = form, .sep = sep
+		.limbs = limbs, .len = len, .width = width, .form = form, .sep = sep
 	};
 }
 
 /** Returns a field of the text @p text, which prints as it is, then @p sep. */
 static const_inline struct pipe_field
 pipe_text (struct cstr_view text,
-           uint8_t          sep)
+           uint16_t         sep)
 {
-	return (struct pipe_field){
-		.text = text.data, .len = (uint32_t)text.len, .form = PIPE_TEXT, .sep = sep
-	};
+	return (struct pipe_field){ .text = text.data, .len = text.len, .form = PIPE_TEXT, .sep = sep };
 }
 
 /** Stores the field @p field as a number in the @p max limbs at @p n, and
@@ -131,7 +131,7 @@ struct pipe {
 
 /**
  * Appends a record of the @p n fields at @p fields to @p p, from 1 to
- * UINT16_MAX fields. A write may take @p p past PIPE_LIMIT words, and the
+ * UINT16_MAX fields, each of less than 4 GiB. A write may take @p p past PIPE_LIMIT words, and the
  * writer then yields (pipe_full()). Returns 0, EINVAL for a field of
  * another form or of another separator, EFBIG if @p p would hold more than
  * PIPE_MAX words, or ENOMEM. After an error, @p p is unchanged.
