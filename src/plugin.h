@@ -73,7 +73,7 @@
  *  PLUGIN_MANIFEST() stores it in the manifest so that askai does not load
  *  a plugin that was built with a different value.
  */
-#define PLUGIN_EPOCH UINT32_C(5)
+#define PLUGIN_EPOCH UINT32_C(6)
 
 /** The largest value of instance_size, in bytes. */
 #define PLUGIN_INSTANCE_MAX ((size_t)64 << 10)

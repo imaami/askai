@@ -266,6 +266,17 @@ mcp_slot_next (struct mcp_slot   *slot,
 }
 
 bool
+mcp_slot_wait_room (struct mcp_slot *slot)
+{
+	struct mcp_stage *const stage = slot ? mcp_slot_stage(slot) : nullptr;
+	struct mcp_link *const out = stage ? stage->out : nullptr;
+	if (!out || !pipe_full(&out->pipe))
+		return false;
+	out->waits |= MCP_LINK_WRITER;
+	return true;
+}
+
+bool
 mcp_slot_records (struct mcp_slot *slot,
                   mcp_record_fn   *fn,
                   void            *call)
@@ -278,14 +289,10 @@ mcp_slot_records (struct mcp_slot *slot,
 	uint64_t const until = clk_monotonic_ns() + TASK_SLICE_NS;
 	size_t parsed = 0;
 	int e = 0;
-	struct mcp_stage *const stage = mcp_slot_stage(slot);
-	struct mcp_link *const out = stage ? stage->out : nullptr;
 	for (bool first = true; ; first = false) {
 		/* A full pipe wakes the stage once its reader has taken records. */
-		if (out && pipe_full(&out->pipe)) {
-			out->waits |= MCP_LINK_WRITER;
+		if (mcp_slot_wait_room(slot))
 			return true;
-		}
 		if (!first && (parsed >= room || clk_monotonic_ns() >= until)) {
 			(void)mcp_slot_ready(slot);
 			return true;

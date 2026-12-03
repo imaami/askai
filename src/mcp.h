@@ -369,6 +369,17 @@ mcp_slot_records (struct mcp_slot *slot,
                   mcp_record_fn   *fn,
                   void            *call);
 
+/** Returns true if the call in @p slot writes its records into a pipe that
+ *  is full: a stage of a pipeline whose next stage has not taken them yet.
+ *  askai then queues the step() of the kind once the next stage has taken
+ *  half of them, so the kind returns from step() without mcp_slot_ready().
+ *  Returns false for a call outside a pipeline. mcp_slot_records() asks the
+ *  same before each record, so a kind that reads records needs no call.
+ */
+EXPORT
+extern bool
+mcp_slot_wait_room (struct mcp_slot *slot);
+
 /** Returns the call's instance: the bytes that instance_init() of the
  *  tool's plugin initialized for the call's user on the call's loop
  *  (src/plugin.h). It returns nullptr if the plugin has no instances.
