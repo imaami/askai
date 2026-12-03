@@ -44,8 +44,8 @@ override TEST_FLAGS := -std=gnu23 -O2 -g -Wall -Wextra -Wpedantic -pthread
 # the rules in this makefile only. They are defined below the tab-completion
 # guard, so the root makefile does not import them and tab completion does
 # not offer them.
-.PHONY: all askai askai-cli bfft.so collatz.so debruijn.so godbolt.so test_plugin.so
-all askai askai-cli bfft.so collatz.so debruijn.so godbolt.so test_plugin.so:
+.PHONY: all askai askai-cli bfft.so collatz.so debruijn.so godbolt.so morton.so test_plugin.so
+all askai askai-cli bfft.so collatz.so debruijn.so godbolt.so morton.so test_plugin.so:
 	+$(MAKE) -C "$(TEST_DIR)../src" $@ O="$O"
 
 # Compares the targets that bash tab completion offers for make in the
@@ -58,7 +58,7 @@ check-completion:
 # depends on all.
 check-askai: | all
 	$(PYTHON) $(TEST_DIR)askai.py $Oaskai $Otest_plugin.so $Ogodbolt.so $Odebruijn.so $Ocollatz.so \
-	  $Obfft.so
+	  $Obfft.so $Omorton.so
 
 # Terminal editing, the Unix-socket CLI, and its argument handling.
 check-cli: $Otests/cli_io $Otests/cli_loop $Otests/cli_scrollback $Otests/cli_input $Otests/cli_slime \

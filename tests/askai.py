@@ -32,6 +32,12 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# The checks of collatz and morton convert numbers of 65536 bits, 19729
+# decimal digits, and Python from 3.11 on converts at most 4300 digits
+# unless the limit is removed.
+if hasattr(sys, "set_int_max_str_digits"):
+    sys.set_int_max_str_digits(0)
+
 LEGACY = "2025-11-25"
 MODERN = "2026-07-28"
 # A modern request's _meta that takes tasks (the tasks extension).
@@ -21350,10 +21356,6 @@ def check_collatz(binary, up, collatz):
     in many slices, a call whose client closes the connection, calls that an
     AI writes, and the arguments that the tool refuses."""
     collatz = os.path.realpath(collatz)
-    # A number of 65536 bits is 19729 decimal digits long, and Python from
-    # 3.11 on converts at most 4300 digits unless the limit is removed.
-    if hasattr(sys, "set_int_max_str_digits"):
-        sys.set_int_max_str_digits(0)
 
     def call(ai, **arguments):
         status, _, body = ai.rpc("tools/call", {"name": "collatz", "arguments": arguments})
@@ -22348,6 +22350,190 @@ def check_bfft(binary, up, bfft):
     print("bfft: each action at each width against a model, numbers in each notation, "
           "negative numbers, lines of input with other text, an input of many steps and "
           "its pages, refused actions, widths, numbers, lines and arguments: PASS")
+
+
+def check_morton(binary, up, morton):
+    """The morton plugin (src/morton_plugin.c): the tool morton with each
+    action against a model of the Morton code in Python, numbers in each
+    notation and of many sizes, each base, lines of input, an input that
+    takes many steps and its pages, round trips through a pipeline, and the
+    arguments that the tool refuses."""
+    morton = os.path.realpath(morton)
+
+    def interleave(x, y):
+        bx = format(x, "b")[::-1]
+        by = format(y, "b")[::-1]
+        width = max(len(bx), len(by))
+        bits = "".join(a + b for a, b in zip(bx.ljust(width, "0"), by.ljust(width, "0")))
+        return int(bits[::-1], 2)
+
+    def deinterleave(n):
+        bits = format(n, "b")[::-1]
+        return int(bits[0::2][::-1], 2), int(bits[1::2][::-1] or "0", 2)
+
+    def digits(v, base):
+        text = ""
+        while True:
+            v, d = divmod(v, base)
+            text = "0123456789abcdefghijklmnopqrstuvwxyz"[d] + text
+            if not v:
+                return {2: "0b", 8: "0", 16: "0x"}.get(base, "") + text
+
+    def call(ai, name="morton", **arguments):
+        status, _, body = ai.rpc("tools/call", {"name": name, "arguments": arguments})
+        assert status == 200 and "result" in body, (status, body)
+        return body["result"]
+
+    def ok(ai, name="morton", **arguments):
+        result = call(ai, name, **arguments)
+        assert not result.get("isError"), (arguments, result)
+        return text_of(result)
+
+    def refused(ai, name="morton", **arguments):
+        result = call(ai, name, **arguments)
+        assert result.get("isError"), (arguments, result)
+        return text_of(result)
+
+    def step(**arguments):
+        return {"tool": "morton", "arguments": arguments}
+
+    with tempfile.TemporaryDirectory() as d:
+        path = f"{os.path.realpath(d)}/askai.json"
+        with open(path, "w") as f:
+            json.dump(grouped({"url": up.url(), "plugins": [{"path": morton}],
+                               "upstream-tools": True, "pipeline": True}), f)
+        os.chmod(path, 0o600)
+        with Askai(binary, "-c", path, loops=1) as ai:
+            tools = ai.rpc("tools/list")[2]["result"]["tools"]
+            assert [t["name"] for t in tools] == ["ask_ai", "pipeline", "morton"], tools
+            schema = tools[2]["inputSchema"]
+            assert schema["properties"]["action"]["enum"] == ["interleave", "deinterleave"] and \
+                schema["properties"]["base"]["maximum"] == 36 and \
+                schema["required"] == ["action"] and \
+                schema["additionalProperties"] is False and \
+                schema["properties"]["offset"]["description"] == OFFSET_ABOUT, schema
+            # Each action takes its numbers or lines in input.
+            takes = tools[2]["_meta"]["askai"]["takes"]
+            assert takes == {"interleave": [["x", "y", "base", "offset"],
+                                            ["input", "base", "offset"]],
+                             "deinterleave": [["n", "base", "offset"],
+                                              ["input", "base", "offset"]]}, takes
+
+            # With the bits of x labeled 3210 and the bits of y dcba, the
+            # code is d3c2b1a0, and deinterleave gives back x and y.
+            assert ok(ai, action="interleave", x="0b1010", y="0b0110", base=2) == "0b1101100\n"
+            assert ok(ai, action="interleave", x=10, y=6) == "0x6c\n"
+            assert ok(ai, action="deinterleave", n="0x6c", base=10) == "10 6\n"
+            assert ok(ai, action="deinterleave", n=0) == "0x0 0x0\n"
+            # The code of x and 0 is the Moser-de Bruijn sequence.
+            assert ok(ai, action="interleave", base=10,
+                      input="".join(f"{x} 0\n" for x in range(16))) == \
+                "".join(f"{v}\n" for v in (0, 1, 4, 5, 16, 17, 20, 21, 64, 65, 68, 69, 80, 81,
+                                           84, 85))
+            # Numbers of many sizes, in each notation, against the model.
+            rng = random.Random(11)
+            for bits in (1, 7, 32, 63, 64, 65, 128, 1000, 4096, 1 << 16):
+                for k in range(4):
+                    x = rng.getrandbits(bits)
+                    y = rng.getrandbits(rng.randint(1, bits))
+                    z = interleave(x, y)
+                    given = (x if k == 0 and x <= 2**63 else hex(x) if k == 1 else
+                             f"0{x:o}" if k == 2 else str(x))
+                    assert ok(ai, action="interleave", x=given, y=f"0b{y:b}") == \
+                        f"{z:#x}\n", (bits, x, y)
+                    assert ok(ai, action="deinterleave", n=str(z)) == f"{x:#x} {y:#x}\n", (bits, z)
+            # Each base, with the prefix of the bases 2, 8 and 16.
+            for base in range(2, 37):
+                assert ok(ai, action="interleave", x=1234567, y=89, base=base) == \
+                    digits(interleave(1234567, 89), base) + "\n", base
+                x, y = deinterleave(987654321)
+                assert ok(ai, action="deinterleave", n=987654321, base=base) == \
+                    f"{digits(x, base)} {digits(y, base)}\n", base
+            # The numbers of a line are its first fields: spaces and tabs
+            # split them, and empty lines are skipped.
+            pairs = [(rng.getrandbits(100), rng.getrandbits(80)) for _ in range(200)]
+            assert ok(ai, action="interleave",
+                      input="".join(f"{x:#x}\t {y}  more\r\n\n" for x, y in pairs)) == \
+                "".join(f"{interleave(x, y):#x}\n" for x, y in pairs)
+            codes = "".join(f"{interleave(x, y)}\n" for x, y in pairs)
+            assert ok(ai, action="deinterleave", input=codes) == \
+                "".join(f"{x:#x} {y:#x}\n" for x, y in pairs)
+            # An input that takes many steps of the loop, and its pages.
+            numbers = [rng.getrandbits(64) for _ in range(60000)]
+            want = "".join("%#x %#x\n" % deinterleave(v) for v in numbers)
+            text = "".join(f"{v}\n" for v in numbers)
+            assert ok(ai, action="deinterleave", input=text) == want
+            assert ok(ai, action="deinterleave", input=text, offset=len(want) - 9) == want[-9:]
+            # Through a pipeline, each call reads the numbers of the call
+            # before as they are: a round trip gives the input back, also
+            # for numbers of 2^20 bits.
+            assert ok(ai, "pipeline", input="".join(f"{x} {y}\n" for x, y in pairs),
+                      calls=[step(action="interleave"), step(action="deinterleave", base=10)]) == \
+                "".join(f"{x} {y}\n" for x, y in pairs)
+            assert ok(ai, "pipeline", input=codes,
+                      calls=[step(action="deinterleave", base=2),
+                             step(action="interleave", base=10)]) == codes
+            x, y = rng.getrandbits(1 << 20), rng.getrandbits(1 << 20)
+            assert ok(ai, "pipeline", input=f"{x:#x} {y:#x}\n",
+                      calls=[step(action="interleave"), step(action="deinterleave")]) == \
+                f"{x:#x} {y:#x}\n"
+
+            # Refusals.
+            actions = "The action argument must be one of: interleave, deinterleave."
+            assert refused(ai, action="shuffle", x=1, y=2) == actions
+            assert refused(ai, x=1, y=2) == actions
+            for arguments, text in (
+                    ({"action": "interleave"}, "interleave needs the argument x."),
+                    ({"action": "interleave", "x": 1}, "interleave needs the argument y."),
+                    ({"action": "interleave", "x": 1, "y": 2, "n": 3},
+                     "interleave takes no argument n."),
+                    ({"action": "interleave", "x": 1, "input": "1 2"},
+                     "interleave takes no argument x."),
+                    ({"action": "deinterleave", "x": 1}, "deinterleave takes no argument x."),
+                    ({"action": "deinterleave", "n": 1, "input": "1"},
+                     "deinterleave takes no argument n."),
+                    ({"action": "deinterleave", "input": 5}, "The input argument must be a string."),
+                    ({"action": "interleave", "x": 1, "y": [2]},
+                     "The y argument must be a JSON integer or a string."),
+                    ({"action": "interleave", "x": 1, "y": 2, "other": 1},
+                     "other is not an argument of the tool."),
+                    ({"action": "interleave", "x": 1, "y": None},
+                     "The y argument is null. Leave it out, or give it a value.")):
+                assert refused(ai, **arguments) == text, (arguments, text)
+            for base in (0, 1, 37, "16", 2.5, True):
+                assert refused(ai, action="deinterleave", n=1, base=base) == \
+                    "The base argument must be a whole number from 2 to 36.", base
+            # json-c stores a JSON integer over 2^64 - 1 as 2^64 - 1 in the
+            # arguments that an AI writes (src/jb.h), so the tool refuses
+            # that value.
+            assert refused(ai, action="deinterleave", n=2**64 - 1) == \
+                "The n argument is a JSON integer over 18446744073709551614. Pass such a " \
+                "number as a string."
+            assert ok(ai, action="deinterleave", n=2**64 - 2) == "%#x %#x\n" % deinterleave(2**64 - 2)
+            whole = ("must be a whole number without a sign: hexadecimal after 0x, binary "
+                     "after 0b, octal after 0, else decimal.")
+            for n in (-1, "-1", "+1", "", "0x", "12a", "08", "1 2", "12\x003"):
+                assert refused(ai, action="deinterleave", n=n) == f"The n argument {whole}", n
+            assert refused(ai, action="interleave", x=1, y="-0x5") == f"The y argument {whole}"
+            assert refused(ai, action="interleave", input="1 2\n\n3\n") == \
+                "Line 3 of input must start with two numbers, x and y."
+            assert refused(ai, action="interleave", input="1 2\n3 z\n") == \
+                f"The y of line 2 of input {whole}"
+            assert refused(ai, action="interleave", input="-1 2\n") == \
+                f"The x of line 1 of input {whole}"
+            assert refused(ai, action="deinterleave", input="1\n0x\n") == \
+                f"The number of line 2 of input {whole}"
+            # The code of a number of 2^23 bits has 2^24 binary digits,
+            # more than the output of a call can be.
+            assert refused(ai, action="interleave", x="0x" + "f" * (1 << 21), y=0, base=2) == \
+                "The output would be over 16 MiB."
+            # A call of a pipeline takes its numbers from the call before.
+            assert refused(ai, "pipeline", calls=[step(action="interleave", x=1, y=2),
+                                                  step(action="deinterleave", n=5)]) == \
+                "Call 2 (morton) failed: deinterleave takes no argument n."
+    print("morton: each action against a model, numbers of many sizes in each notation, "
+          "each base, lines of input with other text, an input of many steps and its pages, "
+          "round trips through pipelines, refused actions, numbers, lines and arguments: PASS")
 
 
 def check_away(binary, up, collatz, bfft, plugin):
@@ -23618,6 +23804,8 @@ def main():
         os.path.join(os.path.dirname(binary), "collatz.so")
     bfft = sys.argv[6] if len(sys.argv) > 6 else \
         os.path.join(os.path.dirname(binary), "bfft.so")
+    morton = sys.argv[7] if len(sys.argv) > 7 else \
+        os.path.join(os.path.dirname(binary), "morton.so")
     up = Upstream()
     try:
         for check in (check_legacy_session, check_protocols, check_chatgpt_configuration, check_chatgpt, check_auth_command, check_upstream_errors,
@@ -23654,6 +23842,7 @@ def main():
                       lambda binary, up: check_debruijn(binary, up, debruijn),
                       lambda binary, up: check_collatz(binary, up, collatz),
                       lambda binary, up: check_bfft(binary, up, bfft),
+                      lambda binary, up: check_morton(binary, up, morton),
                       lambda binary, up: check_pipeline(binary, up, debruijn, bfft, collatz),
                       lambda binary, up: check_away(binary, up, collatz, bfft, plugin),
                       check_classes,

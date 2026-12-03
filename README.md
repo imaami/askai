@@ -29,7 +29,7 @@ direction for shared notes, stable members, and multiple execution routes.
 - C23 compiler
 - libcurl
 - json-c
-- GMP (for the plugins `bfft.so`, `collatz.so` and `debruijn.so`)
+- GMP (for the plugins `bfft.so`, `collatz.so`, `debruijn.so` and `morton.so`)
 - GNU Readline (for `askai-cli`)
 - utf8proc (for `askai-cli`)
 - OpenSSL 3.5 or later (libssl, libcrypto), and its `openssl` command for the
@@ -2854,6 +2854,53 @@ of 32-bit numbers take 15 milliseconds, and 20000 lines of 256-bit numbers
 bits, fails the call with the number of its line, and an output of more
 than 16 MiB fails the call too. Each action takes `bits` and `base` with
 `n` or with `input`, as `_meta.askai.takes` lists.
+
+### The morton plugin
+
+`morton.so` adds one tool, `morton`, with the Morton code of two whole
+numbers and the inverse. `make morton.so` builds it from
+`src/morton_plugin.c` and the code in `src/morton.c`, which the transforms
+of `bfft.so` use too. The plugin has no options:
+
+```json
+{ "path": "/usr/libexec/askai/morton.so" }
+```
+
+The Morton code of x and y alternates their bits: bit i of x is bit 2i of
+the code, and bit i of y is bit 2i + 1. With the bits of x labeled 3210 and
+the bits of y dcba, the code is d3c2b1a0. So the code is M(x) + 2 M(y),
+where M(x) is the number of the Moser-de Bruijn sequence whose base-4
+digits are the binary digits of x, and every whole number is the code of
+one x and one y. The code is also the index of the point (x, y) on the
+Z-order curve. The actions:
+
+- `interleave`: the code of `x` and `y`. The code of x and 0 is M(x), so
+  the codes of 0, 1, 2 and so on with 0 are the Moser-de Bruijn sequence
+  0, 1, 4, 5, 16, 17, 20, 21 and so on.
+- `deinterleave`: `x` and `y` of the code `n`: the bits of `n` at the even
+  positions, packed into one number, and the bits at the odd positions.
+
+The numbers are whole numbers of any size, JSON integers or strings in the
+notation of `n` of `bfft`, without a sign. A JSON integer is at most
+18446744073709551614, as for `bfft`. In place of `x` and `y`, or of `n`,
+`input` is lines that start with the numbers, two for `interleave` and one
+for `deinterleave`: spaces and tabs split the numbers of a line, the text
+after them is ignored, and a line without text is skipped. The output is a
+record for each result, one number for `interleave` and two, `x` and `y`,
+for `deinterleave`. askai prints a record as a line, each number in the
+base `base`, from 2 to 36 and 16 by default, after `0b`, `0` or `0x` in the
+bases 2, 8 and 16, and the next call of a pipeline reads the numbers as
+they are. So `interleave` of 10 and 6 is `0x6c`, `deinterleave` of `0x6c`
+with `base` 10 is `10 6`, and a pipeline of `interleave` and
+`deinterleave` gives its input back.
+
+60000 lines of 64-bit numbers take 17 milliseconds with `deinterleave`,
+and 60000 lines of two 32-bit numbers 16 milliseconds with `interleave`.
+A number that is not a whole number fails the call with the number of its
+line, as does a line of `interleave` with one number, and an output of
+more than 16 MiB fails the call too. Each action takes `base` with its
+numbers or with `input`, as `_meta.askai.takes` lists, and refuses the
+arguments of the other action.
 
 ## Limits
 

@@ -5,9 +5,9 @@
  * and the number of its limbs. The notation is the one that strtoll()
  * reads with the base 0, without a + sign: hexadecimal after 0x, binary
  * after 0b, octal after 0, else decimal. askai prints the numbers of
- * records with these functions (src/pipe.h), and the plugins debruijn.so
- * and bfft.so read theirs with them, so the output of one tool is the input
- * of another. libgmp converts the digits, with its functions for limbs,
+ * records with these functions (src/pipe.h), and the plugins that take
+ * numbers read theirs with them, so the output of one tool is the input of
+ * another. libgmp converts the digits, with its functions for limbs,
  * which stay fast for numbers of millions of bits. No function of the
  * module assigns to errno.
  */

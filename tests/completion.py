@@ -28,6 +28,7 @@ SRC = """
     collatz.so clean-collatz.so purge-collatz.so
     debruijn.so clean-debruijn.so purge-debruijn.so
     godbolt.so clean-godbolt.so purge-godbolt.so
+    morton.so clean-morton.so purge-morton.so
     test_plugin.so clean-test_plugin.so purge-test_plugin.so
     compile_commands.json clean-compile_commands.json
     clean purge
