@@ -84,6 +84,33 @@ check_records (void)
 	pipe_fini(&p);
 }
 
+/* Records moved from one pipe to another: by a swap of the buffers into an
+ * empty pipe, and by a copy behind the records of a pipe that holds some;
+ * each pipe keeps its end.
+ */
+static void
+check_move (void)
+{
+	struct pipe a = {};
+	struct pipe b = { .ended = 1 };
+	CHECK(!pipe_move(&b, &a) && b.head == b.tail && b.ended);
+	for (uint64_t k = 1; k <= 3; ++k) {
+		struct pipe_field const f = pipe_number(&k, 1, PIPE_DEC, 0, 0);
+		CHECK(!pipe_append(&a, &f, 1));
+		uint64_t const *const words = a.words;
+		bool const swap = b.head == b.tail;
+		CHECK(!pipe_move(&b, &a) && a.head == a.tail && !a.ended && b.ended);
+		CHECK(swap == (b.words == words));
+	}
+	struct pipe_field got;
+	size_t n = 0;
+	for (uint64_t want = 1; want <= 3; ++want)
+		CHECK(!pipe_take(&b, &got, 1, &n) && n == 1 && got.limbs[0] == want);
+	CHECK(pipe_take(&b, &got, 1, &n) == ENODATA);
+	pipe_fini(&a);
+	pipe_fini(&b);
+}
+
 static void
 check_text (void)
 {
@@ -203,6 +230,7 @@ int
 main (void)
 {
 	check_records();
+	check_move();
 	check_text();
 	check_huge();
 	return check_report("pipe");

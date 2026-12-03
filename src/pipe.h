@@ -154,6 +154,16 @@ pipe_take (struct pipe       *p,
            size_t             max,
            size_t            *n);
 
+/** Moves the records of @p src to the end of @p dst, in their order, and
+ *  leaves @p src empty. If @p dst is empty, the two swap their buffers, and
+ *  no record is copied. The end of each pipe stays. Returns 0, EFBIG if
+ *  @p dst would hold more than PIPE_MAX words, or ENOMEM; then both pipes
+ *  are unchanged.
+ */
+extern int
+pipe_move (struct pipe *dst,
+           struct pipe *src);
+
 /** Returns true if @p p holds PIPE_LIMIT words or more. */
 static inline bool
 pipe_full (struct pipe const *p)

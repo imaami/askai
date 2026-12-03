@@ -27,23 +27,17 @@ pipe_valid (struct pipe_field const *f)
 	return sep && f->form < PIPE_FORMS && f->len <= UINT32_MAX;
 }
 
-int
-pipe_append (struct pipe             *p,
-             struct pipe_field const *fields,
-             size_t                   n)
+/* Makes room for @p need words at the tail of @p p: the words that are
+ * read make room first, and then the buffer grows. Returns 0, EFBIG if
+ * @p p would hold more than PIPE_MAX words, or ENOMEM.
+ */
+static int
+pipe_room (struct pipe *p,
+           size_t       need)
 {
-	if (!n || n > UINT16_MAX)
-		return EINVAL;
-	size_t need = 1 + 2 * n;
-	for (size_t i = 0; i < n; ++i) {
-		if (!pipe_valid(&fields[i]))
-			return EINVAL;
-		need += pipe_payload(&fields[i]);
-	}
 	if (p->tail - p->head + need > PIPE_MAX)
 		return EFBIG;
 	if (p->tail + need > p->cap && p->head) {
-		/* The words that are read make room. */
 		memmove(p->words, p->words + p->head, (p->tail - p->head) * sizeof *p->words);
 		p->tail -= p->head;
 		p->head = 0;
@@ -58,6 +52,25 @@ pipe_append (struct pipe             *p,
 		p->words = words;
 		p->cap = cap;
 	}
+	return 0;
+}
+
+int
+pipe_append (struct pipe             *p,
+             struct pipe_field const *fields,
+             size_t                   n)
+{
+	if (!n || n > UINT16_MAX)
+		return EINVAL;
+	size_t need = 1 + 2 * n;
+	for (size_t i = 0; i < n; ++i) {
+		if (!pipe_valid(&fields[i]))
+			return EINVAL;
+		need += pipe_payload(&fields[i]);
+	}
+	int const e = pipe_room(p, need);
+	if (e)
+		return e;
 	uint64_t *at = p->words + p->tail;
 	*at++ = need | (uint64_t)n << 32;
 	for (size_t i = 0; i < n; ++i) {
@@ -112,6 +125,33 @@ pipe_take (struct pipe       *p,
 	p->head += (uint32_t)head;
 	if (p->head == p->tail)
 		p->head = p->tail = 0;
+	return 0;
+}
+
+int
+pipe_move (struct pipe *dst,
+           struct pipe *src)
+{
+	size_t const words = src->tail - src->head;
+	if (!words)
+		return 0;
+	/* An empty pipe takes the buffer of the other, which takes its own
+	 * for reuse; each keeps its end. */
+	if (dst->head == dst->tail) {
+		struct pipe const was = *dst;
+		*dst = (struct pipe){
+			.words = src->words, .cap = src->cap, .head = src->head, .tail = src->tail,
+			.ended = was.ended,
+		};
+		*src = (struct pipe){ .words = was.words, .cap = was.cap, .ended = src->ended };
+		return 0;
+	}
+	int const e = pipe_room(dst, words);
+	if (e)
+		return e;
+	memcpy(dst->words + dst->tail, src->words + src->head, words * sizeof *src->words);
+	dst->tail += words;
+	src->head = src->tail = 0;
 	return 0;
 }
 
