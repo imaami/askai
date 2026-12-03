@@ -126,6 +126,14 @@ check_text (void)
 	CHECK(pipe_split(CSTR_VIEW("a b c"), fields, 2) == 2 && fields[1].sep == 0);
 	CHECK(!pipe_field_number(&row[0], number, 4, &len, 0) && number[0] == 0x09af &&
 	      !number[1] && len == 1);
+	/* An octal digit lies across two limbs at the bit 63. */
+	struct pipe_field const ones = pipe_text(CSTR_VIEW("01777777777777777777777"), 0);
+	CHECK(!pipe_field_number(&ones, number, 4, &len, 0) && number[0] == UINT64_MAX &&
+	      !number[1] && len == 1);
+	struct pipe_field const six = pipe_text(CSTR_VIEW("06000000000000000000000"), 0);
+	CHECK(!pipe_field_number(&six, number, 4, &len, 0) && !number[0] && number[1] == 3 &&
+	      len == 2);
+	CHECK(pipe_field_number(&six, number, 1, &len, 0) == ERANGE && !len);
 	struct pipe_field const neg = pipe_text(CSTR_VIEW("-1"), 0);
 	CHECK(pipe_field_number(&neg, number, 4, &len, 0) == EDOM && !len);
 	CHECK(!pipe_field_number(&neg, number, 4, &len, 8) && number[0] == 0xff && len == 1);
@@ -168,6 +176,22 @@ check_huge (void)
 		CHECK(pipe_field_number(&text, back, LIMBS - 1, &len, 0) == ERANGE);
 		dstr_cleanup(&out);
 	}
+	/* The number read back from its octal digits, after a 0, which lie
+	 * across two limbs at every 64th digit from the lowest. */
+	enum { DIGITS = ((1 << 20) + 2) / 3 };
+	static char octal[DIGITS + 1];
+	octal[0] = '0';
+	for (size_t d = 0; d < DIGITS; ++d) {
+		size_t const at = 3 * d;
+		uint64_t value = number[at / 64] >> at % 64;
+		if (at % 64 > 61 && at / 64 + 1 < LIMBS)
+			value |= number[at / 64 + 1] << (64 - at % 64);
+		octal[DIGITS - d] = (char)('0' + (value & 7));
+	}
+	struct pipe_field const oct = pipe_text(cstr_view_n(octal, sizeof octal), 0);
+	size_t len = 0;
+	CHECK(!pipe_field_number(&oct, back, LIMBS + 1, &len, 0) && len == LIMBS &&
+	      !memcmp(back, number, sizeof number));
 	pipe_fini(&p);
 }
 

@@ -1,9 +1,14 @@
 /** @file numeral.c
  *
- * The text of whole numbers of any size (numeral.h). libgmp converts the
- * digits of a number with mpn_set_str() and mpn_get_str(), which work on
- * limbs of its own. A limb of libgmp is 64 bits or a part of 64 bits, so a
- * number in 64-bit limbs converts to and from them limb by limb.
+ * The text of whole numbers of any size (numeral.h). The digits of the
+ * bases 2, 8 and 16 are bits, which go straight between the text and the
+ * limbs. Decimal digits go through libgmp: mpn_set_str() and mpn_get_str()
+ * convert the values of the digits, a byte each, to and from limbs, which
+ * are the uint64_t limbs of numeral.h. The digit values, and the limbs that
+ * libgmp writes or destroys, are on the stack for a number of up to
+ * NUMERAL_SMALL digits. A longer number has them in memory of its own for
+ * the conversion, as libgmp allocates memory of its own to convert a
+ * number of thousands of digits too.
  */
 #include <ctype.h>
 #include <errno.h>
@@ -17,10 +22,17 @@
 #include "numeral.h"
 #include "util.h"
 
-static_assert(GMP_NAIL_BITS == 0 && 64 % GMP_NUMB_BITS == 0, "the limbs of libgmp");
+static_assert(GMP_NAIL_BITS == 0 && GMP_NUMB_BITS == 64
+              && _Generic((mp_limb_t)0, uint64_t: true, default: false),
+              "the limbs of libgmp are the uint64_t limbs of numeral.h");
 
-/* The limbs of libgmp in a limb of 64 bits. */
-enum { NUMERAL_PER = 64 / GMP_NUMB_BITS };
+enum {
+	/* decimal digits whose values are on the stack, at most */
+	NUMERAL_SMALL       = 1024,
+	/* limbs of a number of NUMERAL_SMALL decimal digits and a limb more,
+	 * as 19 decimal digits are less than 2^64 */
+	NUMERAL_SMALL_LIMBS = NUMERAL_SMALL / 19 + 2,
+};
 
 size_t
 numeral_width (uint64_t const *n,
@@ -74,46 +86,85 @@ numeral_base (struct cstr_view text)
 	}
 }
 
-/* Converts the @p count digits of the base @p base at @p text, which are
+/* Reads the @p count digits of the base 2^@p shift at @p text, which are
  * digits of the base and the first of which is not 0, into the @p max
- * limbs at @p n, which are 0, and stores the limbs of the number in @p *len.
- * Returns 0, ERANGE for a number of more than @p max limbs, or ENOMEM.
+ * limbs at @p n, which are 0, and stores the limbs of the number in
+ * @p *len. Returns 0, or ERANGE for a number of more than @p max limbs.
  */
 static int
-numeral_convert (uint64_t   *n,
+numeral_bits (uint64_t   *n,
+              size_t      max,
+              size_t     *len,
+              char const *text,
+              size_t      count,
+              unsigned    shift)
+{
+	size_t const bits = (count - 1) * shift
+	                  + stdc_bit_width(util_hex_digit((unsigned char)*text));
+	if (bits > 64 * max)
+		return ERANGE;
+	/* From the last digit, which is the lowest bits, up: limb gathers the
+	 * fill bits of the next limb. The bits of a digit over a full limb,
+	 * which an octal digit can have, start the limb after it. The digits
+	 * are checked: a digit 0 to 9 is its low 4 bits, and a letter a to f
+	 * of either case is 9 more than its low 4 bits. */
+	uint64_t limb = 0;
+	unsigned fill = 0;
+	size_t at = 0;
+	for (size_t i = count; i--; ) {
+		unsigned char const c = (unsigned char)text[i];
+		uint64_t const digit = (c & 15U) + 9U * (c >> 6);
+		limb |= digit << fill;
+		fill += shift;
+		if (fill < 64)
+			continue;
+		n[at++] = limb;
+		fill -= 64;
+		limb = digit >> (shift - fill);
+	}
+	if (limb)
+		n[at++] = limb;
+	*len = at;
+	return 0;
+}
+
+/* Converts the @p count decimal digits at @p text, the first of which is
+ * not 0, into the @p max limbs at @p n, which are 0, and stores the limbs
+ * of the number in @p *len. Returns 0, ERANGE for a number of more than
+ * @p max limbs, or ENOMEM.
+ */
+static int
+numeral_decimal (uint64_t   *n,
                  size_t      max,
                  size_t     *len,
                  char const *text,
-                 size_t      count,
-                 unsigned    base)
+                 size_t      count)
 {
-	/* A number of count digits of the base 2, 8, 10 or 16 is more than
-	 * 1, 3, 3 or 4 bits for each digit after the first, so libgmp does
-	 * not convert a text that is too long for max limbs. */
-	size_t const least = base == 16 ? 4 : base == 2 ? 1 : 3;
-	if ((count - 1) * least >= 64 * max)
+	/* Each digit after the first is more than 3 bits, so libgmp does not
+	 * convert a text that is too long for max limbs. */
+	if ((count - 1) * 3 >= 64 * max)
 		return ERANGE;
-	/* A digit is 4 bits at most, and mpn_set_str() needs one limb more
-	 * than the number. A number of up to 128 digits needs no memory of
-	 * its own. */
-	unsigned char few[128];
-	mp_limb_t limbs_few[sizeof few * 4 / GMP_NUMB_BITS + 2];
-	bool const many = count > sizeof few;
-	unsigned char *const digits = many ? malloc(count) : few;
-	mp_limb_t *const limbs = many ? malloc((count * 4 / GMP_NUMB_BITS + 2) * sizeof *limbs)
-	                              : limbs_few;
-	int e = !digits || !limbs ? ENOMEM : 0;
+	/* mpn_set_str() reads the value of each digit, and writes into room
+	 * for the largest number of count digits and a limb more. */
+	struct {
+		uint64_t      limbs[NUMERAL_SMALL_LIMBS];
+		unsigned char digits[NUMERAL_SMALL];
+	} small;
+	bool const big = count > sizeof small.digits;
+	unsigned char *const digits = big ? malloc(count) : small.digits;
+	uint64_t *const limbs = big ? malloc((count / 19 + 2) * sizeof *limbs) : small.limbs;
+	int e = digits && limbs ? 0 : ENOMEM;
 	if (!e) {
 		for (size_t i = 0; i < count; ++i)
-			digits[i] = (unsigned char)util_hex_digit((unsigned char)text[i]);
-		size_t const used = (size_t)mpn_set_str(limbs, digits, count, (int)base);
-		size_t const words = (used + NUMERAL_PER - 1) / NUMERAL_PER;
-		e = words > max ? ERANGE : 0;
-		for (size_t k = 0; !e && k < used; ++k)
-			n[k / NUMERAL_PER] |= (uint64_t)limbs[k] << (k % NUMERAL_PER * GMP_NUMB_BITS);
-		*len = e ? 0 : words;
+			digits[i] = (unsigned char)(text[i] - '0');
+		size_t const used = (size_t)mpn_set_str(limbs, digits, count, 10);
+		e = used > max ? ERANGE : 0;
+		if (!e) {
+			memcpy(n, limbs, used * sizeof *n);
+			*len = used;
+		}
 	}
-	if (many) {
+	if (big) {
 		free(digits);
 		free(limbs);
 	}
@@ -149,7 +200,7 @@ numeral_read (uint64_t        *n,
 	if (!text.len)
 		return EINVAL;
 	/* Every digit is checked. The zeros before the first other digit are
-	 * no digits of the number for libgmp. */
+	 * no digits of the number. */
 	size_t zeros = 0;
 	for (size_t i = 0; i < text.len; ++i) {
 		unsigned const digit = util_hex_digit((unsigned char)text.data[i]);
@@ -157,8 +208,11 @@ numeral_read (uint64_t        *n,
 			return EINVAL;
 		zeros += zeros == i && !digit;
 	}
-	int e = zeros < text.len
-	      ? numeral_convert(n, max, len, text.data + zeros, text.len - zeros, base) : 0;
+	char const *const digits = text.data + zeros;
+	size_t const count = text.len - zeros;
+	int e = !count ? 0
+	      : base == 10 ? numeral_decimal(n, max, len, digits, count)
+	      : numeral_bits(n, max, len, digits, count, stdc_trailing_zeros(base));
 	if (e)
 		return e == ERANGE && negative && !bits ? EDOM : e;
 	if (!negative || !*len)
@@ -187,6 +241,114 @@ numeral_read (uint64_t        *n,
 	return 0;
 }
 
+/* Appends @p count zeros to @p out. Returns 0 or ENOMEM. */
+static int
+numeral_zeros (struct dstr *out,
+               size_t       count)
+{
+	static char const zeros[] = "0000000000000000000000000000000000000000000000000000000000000000";
+	for (size_t part; count; count -= part) {
+		part = count < sizeof zeros - 1 ? count : sizeof zeros - 1;
+		if (!dstr_cat_n(out, zeros, part))
+			return ENOMEM;
+	}
+	return 0;
+}
+
+/* Writes at @p text the @p count digits of the base 2^@p shift, 2 or 16,
+ * of the number of @p len limbs at @p n, from its digit @p top down: the
+ * digit top first. The digits go in from the lowest of the run up, a limb
+ * at a time.
+ */
+static void
+numeral_bits_run (uint64_t const *n,
+                  size_t          len,
+                  unsigned        shift,
+                  size_t          top,
+                  size_t          count,
+                  char           *text)
+{
+	unsigned const per = 64 / shift;  /* digits of a limb */
+	unsigned const mask = (1U << shift) - 1U;
+	size_t digit = top + 1 - count;
+	for (size_t i = count; i; ) {
+		unsigned const below = digit % per;
+		size_t const take = per - below < i ? per - below : i;
+		uint64_t limb = digit / per < len ? n[digit / per] >> below * shift : 0;
+		for (size_t k = take; k--; limb >>= shift)
+			text[--i] = "0123456789abcdef"[limb & mask];
+		digit += take;
+	}
+}
+
+/* Appends to @p out the digits of the base 2^@p shift, 2 or 16, of the
+ * number of @p len limbs at @p n, without zero limbs above them, with zeros
+ * before the digits up to @p digits digits. The digits go out from the
+ * highest, in runs of a buffer on the stack. Returns 0 or ENOMEM.
+ */
+static int
+numeral_bits_print (uint64_t const *n,
+                    size_t          len,
+                    unsigned        shift,
+                    size_t          digits,
+                    struct dstr    *out)
+{
+	size_t const needed = (numeral_width(n, len) + shift - 1) / shift;
+	char piece[256];
+	for (size_t left = needed > digits ? needed : digits; left; ) {
+		size_t const run = left < sizeof piece ? left : sizeof piece;
+		numeral_bits_run(n, len, shift, left - 1, run, piece);
+		if (!dstr_cat_n(out, piece, run))
+			return ENOMEM;
+		left -= run;
+	}
+	return 0;
+}
+
+/* Appends to @p out the decimal digits of the number of @p len limbs at
+ * @p n, without zero limbs above them, with zeros before the digits up to
+ * @p digits digits. Returns 0 or ENOMEM.
+ */
+static int
+numeral_decimal_print (uint64_t const *n,
+                       size_t          len,
+                       size_t          digits,
+                       struct dstr    *out)
+{
+	/* mpn_get_str() destroys the limbs that it reads, and writes the
+	 * value of each digit, the highest first, with zeros before them,
+	 * into room for the digits and a byte more: 20 digits for a limb. */
+	struct {
+		uint64_t      limbs[NUMERAL_SMALL_LIMBS];
+		unsigned char digits[NUMERAL_SMALL_LIMBS * 20 + 1];
+	} small;
+	bool const big = len > array_size(small.limbs);
+	uint64_t *const limbs = big ? malloc(len * sizeof *limbs) : small.limbs;
+	unsigned char *const text = big ? malloc(len * 20 + 1) : small.digits;
+	int e = limbs && text ? 0 : ENOMEM;
+	if (!e) {
+		size_t count = 0;
+		if (len) {
+			memcpy(limbs, n, len * sizeof *limbs);
+			count = mpn_get_str(text, 10, limbs, (mp_size_t)len);
+		}
+		size_t skip = 0;
+		while (skip < count && !text[skip])
+			++skip;
+		for (size_t i = skip; i < count; ++i)
+			text[i] = (unsigned char)('0' + text[i]);
+		size_t const kept = count - skip;
+		e = numeral_zeros(out, kept < digits ? digits - kept : 0);
+		if (!e && !dstr_cat_n(out, (char const *)text + skip, kept))
+			e = ENOMEM;
+	}
+	if (big) {
+		free(limbs);
+		free(text);
+	}
+	return e;
+}
+
 int
 numeral_print (uint64_t const *n,
                size_t          len,
@@ -198,52 +360,6 @@ numeral_print (uint64_t const *n,
 		--len;
 	if (!digits)
 		digits = 1;
-	if (base != 10) {
-		/* From the last digit back, 64 / shift digits of each limb. */
-		unsigned const shift = base == 2 ? 1 : 4;
-		size_t const needed = (numeral_width(n, len) + shift - 1) / shift;
-		size_t const total = needed > digits ? needed : digits;
-		char *const text = malloc(total);
-		if (!text)
-			return ENOMEM;
-		char *at = text + total;
-		for (size_t limb = 0; at > text; ++limb) {
-			uint64_t value = limb < len ? n[limb] : 0;
-			for (unsigned i = 0; i < 64U / shift && at > text; ++i, value >>= shift)
-				*--at = "0123456789abcdef"[value & ((1U << shift) - 1U)];
-		}
-		bool const ok = dstr_cat_n(out, text, total);
-		free(text);
-		return ok ? 0 : ENOMEM;
-	}
-	/* mpn_get_str() writes digit values, the highest first, and can write
-	 * zeros before them. It overwrites the limbs it reads, and needs one
-	 * byte more than the digits. */
-	size_t const used = len * NUMERAL_PER;
-	mp_limb_t *const limbs = malloc((used ? used : 1) * sizeof *limbs);
-	unsigned char *const text = malloc(len * 20 + digits + 2);
-	int e = !limbs || !text ? ENOMEM : 0;
-	size_t count = 0;
-	if (!e && len) {
-		for (size_t k = 0; k < used; ++k)
-			limbs[k] = (mp_limb_t)(n[k / NUMERAL_PER] >> (k % NUMERAL_PER * GMP_NUMB_BITS));
-		size_t top = used;
-		while (top && !limbs[top - 1])
-			--top;
-		count = mpn_get_str(text, 10, limbs, (mp_size_t)top);
-	}
-	if (!e) {
-		size_t zeros = 0;
-		while (zeros < count && !text[zeros])
-			++zeros;
-		size_t const kept = count - zeros;
-		size_t const pad = kept < digits ? digits - kept : 0;
-		for (size_t i = 0; i < kept; ++i)
-			text[i + pad] = (unsigned char)('0' + text[zeros + i]);
-		memset(text, '0', pad);
-		e = dstr_cat_n(out, (char const *)text, pad + kept) ? 0 : ENOMEM;
-	}
-	free(limbs);
-	free(text);
-	return e;
+	return base == 10 ? numeral_decimal_print(n, len, digits, out)
+	                  : numeral_bits_print(n, len, base == 2 ? 1 : 4, digits, out);
 }
