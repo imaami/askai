@@ -180,6 +180,16 @@ extern struct brainstem_metrics brainstem_metrics;
 extern int
 brainstem_run (struct brainstem_cfg const *cfg);
 
+/** On the thread of @p loop, a loop that the brainstem runs, from the start()
+ *  of its app: @p conns is the count of the connections that the loop
+ *  serves. The watchdog reports no long turn of a loop that serves none,
+ *  which keeps no client waiting, such as a loop that runs the long steps
+ *  of a call for another loop.
+ */
+extern void
+brainstem_conns (struct loop            *loop,
+                 _Atomic uint64_t const *conns);
+
 /** The CPUs the process may run on: those of its affinity, but no more than
  *  the cpu.max quotas of its cgroup and their ancestors allow.
  */

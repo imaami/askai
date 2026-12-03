@@ -185,6 +185,10 @@ struct brainstem_thread {
 	struct brainstem           *bs;
 	struct brainstem_app const *app;
 	void                       *ctx;      /* the app's, for this loop */
+	_Atomic uint64_t const     *conns;    /* the connections the loop
+	                                         serves, which the app gives
+	                                         as it starts, or nullptr
+	                                         (brainstem_conns()) */
 	pthread_t                   thread;
 	uint64_t                    flagged;  /* the turn the watchdog last
 	                                         reported */
@@ -339,6 +343,16 @@ brainstem_trimmed (void)
 	uint64_t bytes = atomic_exchange_explicit(&relieved, 0, memory_order_relaxed);
 	atomic_store(&relieving, 0);
 	return bytes;
+}
+
+/* The app's start() sets it before the loop's thread reports that it runs,
+ * which the watchdog reads with acquire.
+ */
+void
+brainstem_conns (struct loop            *loop,
+                 _Atomic uint64_t const *conns)
+{
+	container_of(loop, struct brainstem_thread, loop)->conns = conns;
 }
 
 /* On the loop's thread, its loop started: start the app, then run the loop
@@ -501,8 +515,10 @@ brainstem_signals (struct brainstem *bs)
 }
 
 /* Report @p t's turn under way once it has gone on longer than @p threshold,
- * and while draining, end the process once it has gone on for STUCK_MS; of a
- * turn, the time since bs->resumed counts only.
+ * unless its loop serves no connection, and while draining, end the process
+ * once it has gone on for STUCK_MS; of a turn, the time since bs->resumed
+ * counts only. A loop that serves no connection keeps no client waiting: it
+ * can run the long steps of a call for another loop (src/task.h).
  */
 static void
 brainstem_thread_watch (struct brainstem_thread *t,
@@ -516,7 +532,8 @@ brainstem_thread_watch (struct brainstem_thread *t,
 		return;
 	struct brainstem *bs = t->bs;
 	uint64_t seen = now - (start > bs->resumed ? start : bs->resumed);
-	if (seen > threshold && start != t->flagged) {
+	if (seen > threshold && start != t->flagged &&
+	    (!t->conns || atomic_load_explicit(t->conns, memory_order_relaxed))) {
 		t->flagged = start;
 		hist_add(&brainstem_metrics.reports, 1);
 		LOG(LOG_WARN, "watchdog: the event loop has been in one turn for %.1f ms "

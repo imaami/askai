@@ -8988,27 +8988,30 @@ def check_jobs(binary, up):
 
 
 def check_watchdog(binary, up):
-    """The watchdog reports a turn that goes on too long, once, of either
-    loop, the client loop or home; a shutdown signal ends a stuck loop's
-    process at once, as does a second signal."""
-    with Askai(binary, "-u", up.url(), "--test-stall", "300") as ai:
+    """The watchdog reports a turn that goes on too long, once, of home and of
+    a client loop that serves a connection, and not of a client loop that
+    serves none, which keeps no client waiting; a shutdown signal ends a
+    stuck loop's process at once, as does a second signal."""
+    with Askai(binary, "-u", up.url(), "--test-stall", "300", loops=2) as ai:
         conn = ai.connect()
         assert ai.rpc("ping", conn=conn)[0] == 200
+        values = ai.metrics()
+        serving = next(k for k in (1, 2) if values[f'askai_connections{{loop="{k}"}}'])
         ai.proc.send_signal(signal.SIGUSR2)
         time.sleep(0.05)
         start = time.monotonic()
         assert ai.rpc("ping", conn=conn)[0] == 200
         assert time.monotonic() - start > 0.15, "the loop did not stall"
-        conn.close()
-        for name in ("loop1", "home"):
+        for name in (f"loop{serving}", "home"):
             ai.wait_log(r"watchdog: the event loop has been in one turn for \d+.* "
                         rf"\({name}\)$")
+        conn.close()
         values = ai.metrics()
-        assert values["askai_watchdog_reports_total"] >= 2, values
-        assert values['askai_loop_turn_seconds_bucket{loop="home",le="0.25"}'] < \
-            values['askai_loop_turn_seconds_count{loop="home"}']
-        assert values['askai_loop_turn_seconds_bucket{loop="1",le="0.25"}'] < \
-            values['askai_loop_turn_seconds_count{loop="1"}']
+        assert values["askai_watchdog_reports_total"] == 2, values
+        assert not any(f"(loop{3 - serving})" in line for line in ai.log), "".join(ai.log)
+        for loop in ("home", "1", "2"):
+            assert values[f'askai_loop_turn_seconds_bucket{{loop="{loop}",le="0.25"}}'] < \
+                values[f'askai_loop_turn_seconds_count{{loop="{loop}"}}'], loop
 
     # The limits allow for a sanitizer's own exit: TSan sleeps for 1 s.
     for signals, why, limit in (((signal.SIGINT,), "the event loop is stuck|"

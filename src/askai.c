@@ -624,6 +624,7 @@ askai_client_start (void           *ctx,
 	mine->stash = &app->keep.stash.metrics;
 	mine->mcp = &app->counts;
 	mine->conns = httpd_hub_counts(s->hub, i);
+	brainstem_conns(loop, &mine->conns->open);
 	task_pool_attach(s->tasks, loop, &mine->conns->open);
 	mine->tasks = task_pool_loop_counts(s->tasks, i);
 	httpd_hub_tasks(s->hub, i, task_pool_load(s->tasks, i));
