@@ -168,10 +168,6 @@ pipeline_start (struct mcp_slot    *slot,
 		              TOOL_FAILED);
 		return;
 	}
-	if (input && !json_object_is_type(input, json_type_string)) {
-		mcp_slot_tell(slot, CSTR_VIEW("The input argument must be a string."), TOOL_FAILED);
-		return;
-	}
 	struct pipeline p = {};
 	for (size_t k = 0; k < n; ++k)
 		if (pipeline_check(slot, json_object_array_get_idx(calls, k), k, k || input,

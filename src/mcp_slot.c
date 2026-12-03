@@ -109,11 +109,8 @@ mcp_slot_io (struct mcp_slot *slot)
 
 int
 mcp_slot_open (struct mcp_slot    *slot,
-               struct json_object *args)
+               struct json_object *input)
 {
-	struct json_object *const input = jb_get(args, "input");
-	if (!json_object_is_type(input, json_type_string))
-		return 0;
 	struct mcp_slot_io *const io = mcp_slot_io(slot);
 	if (!io)
 		return ENOMEM;

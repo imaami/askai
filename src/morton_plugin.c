@@ -378,11 +378,6 @@ morton_plugin_start (struct mcp_slot    *slot,
 		              TOOL_FAILED);
 		return;
 	}
-	struct json_object *const input = of[MORTON_PLUGIN_ARG_INPUT];
-	if (input && !json_object_is_type(input, json_type_string)) {
-		mcp_slot_tell(slot, CSTR_VIEW("The input argument must be a string."), TOOL_FAILED);
-		return;
-	}
 	/* The numbers of a call without input. json-c returns the text of a
 	 * JSON integer as the string of the value, so a text field reads both.
 	 * A string has its length, so a NUL in it is a byte that is no digit,

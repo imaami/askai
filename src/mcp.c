@@ -5039,7 +5039,10 @@ mcp_agenda_alarm (struct loop       *loop,
  * the request with instance_table_get(), and then calls start() of the
  * kind of the tool. If instance_table_get() returns EBUSY, the call ends
  * as failed. Any other error of instance_table_get() ends the whole
- * request.
+ * request. A tool whose definition lists the argument input reads it as
+ * lines of text: the call ends as failed for an input that is no string,
+ * and else the string is the input of the records of the call
+ * (mcp_slot_open()).
  *
  * No function of a plugin is running when this function is called.
  */
@@ -5054,11 +5057,17 @@ mcp_slot_start (struct mcp_slot    *slot,
 	}
 	struct mcp_req *req = slot->req;
 	struct mcp *mcp = req->mcp;
+	struct json_object *const input = mcp->st->inputs >> slot->tool & 1 ? jb_get(args, "input")
+	                                                                    : nullptr;
+	if (input && !json_object_is_type(input, json_type_string)) {
+		mcp_slot_tell(slot, CSTR_VIEW("The input argument must be a string."), TOOL_FAILED);
+		return;
+	}
 	struct registry_tool const *tool = mcp_slot_tool(slot);
 	int e = instance_table_get(&mcp->instances, mcp->st->reg->plugins[tool->part].plugin,
 	                           req->principal, req->generation, &slot->inst);
-	if (!e)
-		e = mcp_slot_open(slot, args);
+	if (!e && input)
+		e = mcp_slot_open(slot, input);
 	if (e == EBUSY)
 		mcp_slot_result(slot, busy, TOOL_FAILED);
 	else if (e)

@@ -1658,7 +1658,8 @@ it is needed:
 - The `input` of the pipeline, which a model writes, and the argument
   `input` of a direct call, are split into records of text fields, one
   for each run of bytes that are no space or tab. A tool reads the number
-  of such a field when it needs it.
+  of such a field when it needs it. `askai` refuses an `input` that is no
+  string for every tool that takes `input`.
 - A tool that writes text, such as `collatz` for `rows`, gives the records
   of its lines when it ends. `collatz` writes records for `number` in
   every base, and for `table`, `groups`, `chains` and `sweep`, so its

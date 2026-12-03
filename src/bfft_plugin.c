@@ -268,8 +268,6 @@ bfft_plugin_start (struct mcp_slot    *slot,
 		? CSTR_VIEW("Pass one number in n or lines in input.")
 		: base != 2 && base != 16
 		? CSTR_VIEW("The base argument must be 2 or 16.")
-		: input && !json_object_is_type(input, json_type_string)
-		? CSTR_VIEW("The input argument must be a string.")
 		: n && !json_object_is_type(n, json_type_string) && !json_object_is_type(n, json_type_int)
 		? CSTR_VIEW("The n argument must be a JSON integer or a string.")
 		: jb_uint(n, 0) > JB_UINT_MAX || jb_int(n, 0) < JB_INT_MIN

@@ -20170,9 +20170,11 @@ def check_debruijn(binary, up, debruijn):
                 "rank": ways(),
                 "unrank": [["order", "rank", "offset"]],
                 "ordered": [["order", "first", "limit", "offset"]]}, takes
+            # askai refuses an input that is no string before the tool reads
+            # the call, so input is a string here.
             for action, sets in takes.items():
                 for other in set(schema["properties"]) - {"action"} - {a for s in sets for a in s}:
-                    given = {name: 1 for name in sets[0]} | {other: 1}
+                    given = {name: 1 for name in sets[0]} | {other: "1" if other == "input" else 1}
                     assert f"{action} takes no argument {other}." in refused(ai, action=action, **given), \
                         (action, other)
 
@@ -20926,8 +20928,15 @@ def check_debruijn(binary, up, debruijn):
             output = "".join(f"{r}\n" for r in ranks)
             assert ok(ai, action="rank", input=children, offset=len(output) - 20) == \
                 output[-20:]
+            # A decimal number of input is a sequence too.
+            assert ok(ai, action="rank", input="23") == "0\n"
             # A refusal of a sequence of input starts with its line.
             for arguments, text in (
+                    # askai refuses an input that is no string for every
+                    # tool that takes input.
+                    ({"action": "rank", "input": 23}, "The input argument must be a string."),
+                    ({"action": "rank", "input": ["0x17"]},
+                     "The input argument must be a string."),
                     ({"action": "rank", "input": "0x17\n0x1e\n"},
                      "Line 2 of input: 0x1e is no sequence of order 3."),
                     ({"action": "rank", "input": "0x17\n\n0x1g 1\n"},

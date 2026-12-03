@@ -217,13 +217,14 @@ mcp_slot_start (struct mcp_slot    *slot,
 extern void
 mcp_slot_release (struct mcp_slot *slot);
 
-/** Takes the string of the argument input of @p args, if any, as the input
- *  of the records that the call in @p slot reads (mcp_slot_records()).
- *  mcp_slot_start() calls it. Returns 0 or ENOMEM.
+/** Takes the string @p input, the argument input of the call in @p slot,
+ *  as the input of the records that the call reads (mcp_slot_records()).
+ *  mcp_slot_start() calls it for a tool whose definition lists input.
+ *  Returns 0 or ENOMEM.
  */
 extern int
 mcp_slot_open (struct mcp_slot    *slot,
-               struct json_object *args);
+               struct json_object *input);
 
 /** Frees the record input and output of the call in @p slot.
  *  mcp_slot_release() calls it.
