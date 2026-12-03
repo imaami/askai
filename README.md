@@ -2634,9 +2634,10 @@ parts of a sequence make the output for the whole:
     steps were all tame would be a tame divergent sequence of that paper.
     The paper lists M(31328169) = 37, and `profile` with `n:31328169`
     prints `tame` 37.
-  - `protected` ends at a step of 3 or more halvings, and at a step of 2
-    halvings with fewer than `spacing` steps of 1 halving since the last
-    step of 2. `spacing` is 1 by default and at most 65536.
+  - `protected` ends at a step of 0 halvings, a step of `triple:true`, at a
+    step of 3 or more halvings, and at a step of 2 halvings with fewer than
+    `spacing` steps of 1 halving since the last step of 2. `spacing` is 1 by
+    default and at most 65536.
 
 A chain is one group of one bit, or several such groups in a row with a gap
 of one 0 bit between two: the bits `10101`. Its length is the number of its
