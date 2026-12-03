@@ -22459,8 +22459,8 @@ def check_pipeline(binary, up, debruijn, bfft, collatz):
                      "Call 2: collatz takes no argument input, so it cannot get the output of "
                      "the call before."),
                     ({"calls": [step("collatz", action="number", n=5), reenc], "input": "1"},
-                     "Call 1: collatz takes no argument input, so it cannot get the output of "
-                     "the call before."),
+                     "Call 1: collatz takes no argument input, so it cannot get the input of "
+                     "the pipeline."),
                     ({"calls": [ordered, step("bfft", action="enc", bits=8, input="1")]},
                      "The arguments of call 2 contain input, which the pipeline sets."),
                     ({"calls": [step("debruijn", action="rank", seq="0x17", offset=1), reenc]},

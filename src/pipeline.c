@@ -125,8 +125,8 @@ pipeline_check (struct mcp_slot    *slot,
 	}
 	if (input && !takes) {
 		mcp_slot_tellf(slot, TOOL_FAILED, "Call %zu: %.*s takes no argument input, so it "
-		               "cannot get the output of the call before.", k + 1,
-		               (int)name.len, name.data);
+		               "cannot get %s.", k + 1, (int)name.len, name.data,
+		               k ? "the output of the call before" : "the input of the pipeline");
 		return EINVAL;
 	}
 	for (size_t i = 0; i < 2; ++i) {
