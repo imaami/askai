@@ -6696,8 +6696,8 @@ mcp_slot_step (struct loop      *loop,
 {
 	(void)loop;
 	struct mcp_slot *slot = container_of(step, struct mcp_slot, step);
-	/* The step of a call that can run on an idle loop runs there, if a
-	 * loop is idle (src/mcp_away.h). */
+	/* The steps of a call that can run on an idle loop run on its
+	 * stand-in (src/mcp_away.h). */
 	if (!mcp_away_move(slot))
 		mcp_slot_tool(slot)->kind->step(slot);
 }

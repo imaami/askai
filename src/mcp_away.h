@@ -3,30 +3,40 @@
  * Calls whose steps run on idle loops. Serving connections is what a
  * client loop does by default, and a loop that serves no connection and
  * runs no task is idle: it can run the steps of a call for another loop
- * (task_submit_idle() of src/task.h). A call of a kind with TOOL_AWAY
- * (src/tool.h) whose step is due goes to an idle loop, if one is, in
- * place of running the step on its own loop: mcp_slot_step() of
- * src/mcp.c calls mcp_away_move() before the step, so that no code of
- * the kind runs on the home loop as the call goes.
+ * (task_submit_idle() of src/task.h). The steps of a call of a kind with
+ * TOOL_AWAY (src/tool.h) run on a stand-in of the call, a slot of the role
+ * ROLE_AWAY, which has no request: mcp_slot_step() of src/mcp.c calls
+ * mcp_away_move() in place of the step. The stand-in goes to an idle
+ * loop, if one is, so that no code of the kind runs on the home loop as
+ * it goes, and else home runs the step of the stand-in.
  *
- * On the runner, the call is a stand-in slot of the role ROLE_AWAY,
- * which has no request: the call's own word and its record input and
- * output move to it, and the kind's step() gets it. The call API works on
- * the stand-in alone there: its output collects in the stand-in, an end
- * of the call (mcp_slot_finish(), mcp_slot_tell(), mcp_slot_fail()) is
- * recorded, and mcp_slot_ready() asks for another step on the runner.
- * The call comes back to its home loop by message when it ends, when it
- * asks for no step, or when its output passes MCP_AWAY_SHARE bytes. Home
- * then takes back its own word, its input and its output, and ends the
- * call as the runner recorded it, or queues its next step, which can go
- * to an idle loop again.
+ * The call's own word and its record input and output move to the
+ * stand-in, and the kind's step() gets it. The call API works on the
+ * stand-in alone: its output collects in the stand-in, an end of the call
+ * (mcp_slot_finish(), mcp_slot_tell(), mcp_slot_fail()) is recorded, and
+ * mcp_slot_ready() asks for another step on the runner. The stand-in
+ * comes back to its home loop by message when it ends, when it asks for
+ * no step, when it waits for a pipe, or when its output passes
+ * MCP_AWAY_SHARE bytes. Home then takes back the own word, the input and
+ * the output, and queues the next step of the call, which ends the call
+ * as the stand-in recorded it, or moves the call again.
+ *
+ * The stand-in of a stage of a pipeline reads and writes pipes of its
+ * own. The pipes between the stages stay on the loop of the pipeline: the
+ * step of the stage at home moves the records of the stand-in into the
+ * pipe of the next stage and the records of the pipe of the stage into the
+ * stand-in, and the stage waits as a stage at home does if the pipe of the
+ * next stage is full, or if the stand-in waits for records that have not
+ * come (mcp_slot_stage_trade() of src/mcp_slot.h). The records of a
+ * stand-in that ended go into the pipe before the stage ends, unless it
+ * failed.
  *
  * The stand-in is never the slot of the call: home keeps that slot, the
  * runner touches none of it, and the call comes back by the slot's handle.
  * If askai drops the call while it is away, the drop cancels the task,
  * the runner runs no more steps, and the stand-in, with the state of the
  * kind, is freed when it comes back, or with the task if the runner stops
- * first. Pipeline stages stay on their loop.
+ * first.
  */
 #ifndef ASKAI_SRC_MCP_AWAY_H_
 #define ASKAI_SRC_MCP_AWAY_H_
@@ -47,10 +57,12 @@ enum mcp_away_end : uint32_t {
 	MCP_AWAY_FAILED,    /**< mcp_slot_fail() */
 };
 
-/** Moves the call in @p slot, whose step is due on its home loop, to an
- *  idle loop, if the kind of the call has TOOL_AWAY, the call is no stage
- *  of a pipeline and a loop is idle. Returns true if the call moved, and
- *  false if its step runs at home.
+/** Takes the step of the call in @p slot, which is due on its home loop, if
+ *  the kind of the call has TOOL_AWAY: ends the call as its stand-in
+ *  recorded it, or moves the call to an idle loop, if a loop is idle, and
+ *  else runs the step of the stand-in. Returns false if the step is to run
+ *  on the slot: the kind has no TOOL_AWAY, or memory ran out for the
+ *  stand-in.
  */
 extern bool
 mcp_away_move (struct mcp_slot *slot);

@@ -21,6 +21,7 @@
 #include "loop.h"
 #include "loop_export.h"
 #include "mcp.h"
+#include "pipe.h"
 #include "tool.h"
 #include "util.h"
 
@@ -114,6 +115,52 @@ struct mcp_slot {
 };
 
 static_assert(TOOL_MAX <= UINT8_MAX, "TOOL_MAX must fit in slot->tool");
+
+/* The bits of mcp_link::waits: the stage that waits for the pipe. */
+enum : uint32_t {
+	MCP_LINK_READER = 1U << 0,  /* the reader, for a record */
+	MCP_LINK_WRITER = 1U << 1,  /* the writer, for room */
+};
+
+/* A pipe between two stages of a pipeline, or a pipe of the stand-in of a
+ * stage whose steps run on another loop (src/mcp_away.h), which has no
+ * writer or no reader: the loop of the pipeline moves records into it and
+ * out of it (mcp_slot_stage_trade()).
+ */
+struct mcp_link {
+	struct pipe      pipe;
+	struct mcp_slot *writer;  /* the stage that writes the pipe */
+	struct mcp_slot *reader;  /* the stage that reads it */
+	/* The lines of the text output of the writer that are no records of
+	 * the pipe yet, once the writer has ended (mcp_slot_link_feed()). */
+	struct cstr_view rest;
+	uint64_t         waits;   /* MCP_LINK_READER and MCP_LINK_WRITER;
+	                             widened over the padding */
+};
+
+/* A stage of a pipeline: a call in a slot of its own. The stand-in of a
+ * call whose steps run on another loop is a stage of no pipeline: if the
+ * call is a stage, the pipes of the stand-in take the place of the pipes
+ * of the stage on the other loop.
+ */
+struct mcp_stage {
+	struct mcp_slot    slot;    /* the call, in the role ROLE_STAGE, or the
+	                               stand-in, in the role ROLE_AWAY */
+	struct loop_step   start;   /* the step that starts the call */
+	struct mcp_stages *group;   /* the stages of the pipeline */
+	struct mcp_link   *in;      /* the pipe that it reads, or nullptr */
+	struct mcp_link   *out;     /* the pipe that it writes, or nullptr */
+	uint64_t           taken;   /* the records of in that it took */
+};
+
+/** Returns true if @p mirror, the stand-in of a stage, waits for a record
+ *  of the pipe that it reads or for room in the pipe that it writes.
+ */
+static inline bool
+mcp_slot_stage_waits (struct mcp_stage const *mirror)
+{
+	return (mirror->in && mirror->in->waits) || (mirror->out && mirror->out->waits);
+}
 
 /** Records that the call in @p slot has ended and how: @p how is
  *  FLAG_COMPLETED, FLAG_FAILED or FLAG_CANCELLED. If the call ended before,
@@ -227,6 +274,20 @@ mcp_slot_append (struct mcp_slot  *slot,
  */
 extern void
 mcp_slot_stage_end (struct mcp_slot *slot);
+
+/** On the loop of the pipeline of the stage in @p slot, whose stand-in
+ *  @p mirror is on that loop too (src/mcp_away.h): moves the records that
+ *  the stand-in wrote into the pipe that the stage writes, unless that pipe
+ *  is full, and the records of the pipe that the stage reads behind those
+ *  that the stand-in has not read, unless the stand-in has ended. Wakes
+ *  the other stage of a pipe if it waits. Returns 0, EAGAIN if the
+ *  stand-in has records to deliver or waits for records that have not
+ *  come, and the stage then waits for the other stage, which queues the
+ *  step of the stage; or the error of a pipe: EFBIG or ENOMEM.
+ */
+extern int
+mcp_slot_stage_trade (struct mcp_slot  *slot,
+                      struct mcp_stage *mirror);
 
 /** Drops the stages of the pipeline that the call in @p slot runs, if any,
  *  and frees their slots, arguments, outputs and pipes. mcp_slot_drop()

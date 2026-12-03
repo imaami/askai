@@ -11,6 +11,12 @@
  * stage queues its step. A stage ends as a call of a turn does
  * (mcp_slot_done() of src/mcp.c), whose last act for the role ROLE_STAGE is
  * mcp_slot_stage_end().
+ *
+ * The steps of a stage can run on an idle loop (src/mcp_away.h), where the
+ * stand-in of the stage reads and writes pipes of its own. The pipes
+ * between the stages stay on the loop of the pipeline, and only that loop
+ * touches them: it moves the records of the stand-in in batches, between
+ * the trips of the stand-in (mcp_slot_stage_trade()).
  */
 #include <errno.h>
 #include <stdlib.h>
@@ -45,36 +51,6 @@ struct mcp_slot_io {
 	                               move to another loop */
 	size_t              at;     /* the bytes of input that are read */
 	uint64_t            line;   /* the lines of input that are read */
-};
-
-/* The bits of mcp_link::waits: the stage that waits for the pipe. */
-enum : uint32_t {
-	MCP_LINK_READER = 1U << 0,  /* the reader, for a record */
-	MCP_LINK_WRITER = 1U << 1,  /* the writer, for room */
-};
-
-/* A pipe between two stages of a pipeline. */
-struct mcp_link {
-	struct pipe      pipe;
-	struct mcp_slot *writer;  /* the stage that writes the pipe */
-	struct mcp_slot *reader;  /* the stage that reads it */
-	/* The lines of the text output of the writer that are no records of
-	 * the pipe yet, once the writer has ended (mcp_slot_link_feed()). */
-	struct cstr_view rest;
-	uint64_t         waits;   /* MCP_LINK_READER and MCP_LINK_WRITER;
-	                             widened over the padding */
-};
-
-struct mcp_stages;
-
-/* A stage of a pipeline: a call in a slot of its own. */
-struct mcp_stage {
-	struct mcp_slot    slot;    /* the call, in the role ROLE_STAGE */
-	struct loop_step   start;   /* the step that starts the call */
-	struct mcp_stages *group;   /* the stages of the pipeline */
-	struct mcp_link   *in;      /* the pipe that it reads, or nullptr */
-	struct mcp_link   *out;     /* the pipe that it writes, or nullptr */
-	uint64_t           taken;   /* the records of in that it took */
 };
 
 /* The stages of a pipeline and the pipes between them. */
@@ -179,18 +155,35 @@ mcp_slot_shut (struct mcp_slot *slot)
 	slot->io = nullptr;
 }
 
-/* Returns the stage of the call in @p slot, or nullptr if it is none. */
+/* Returns the stage of the call in @p slot, a stage or a stand-in, or
+ * nullptr if it is neither.
+ */
 static struct mcp_stage *
 mcp_slot_stage (struct mcp_slot *slot)
 {
-	return slot->role == ROLE_STAGE ? container_of(slot, struct mcp_stage, slot) : nullptr;
+	return slot->role == ROLE_STAGE || slot->role == ROLE_AWAY
+	       ? container_of(slot, struct mcp_stage, slot) : nullptr;
 }
 
 bool
 mcp_slot_piped (struct mcp_slot const *slot)
 {
-	return slot && slot->role == ROLE_STAGE &&
+	return slot && (slot->role == ROLE_STAGE || slot->role == ROLE_AWAY) &&
 	       container_of(slot, struct mcp_stage const, slot)->in;
+}
+
+/* Queues the step of the stage that waits on @p link, if it waits:
+ * @p who is MCP_LINK_READER for the reader, or MCP_LINK_WRITER for the
+ * writer.
+ */
+static void
+mcp_slot_link_wake (struct mcp_link *link,
+                    uint64_t         who)
+{
+	if (!(link->waits & who))
+		return;
+	link->waits &= ~who;
+	(void)mcp_slot_ready(who == MCP_LINK_READER ? link->reader : link->writer);
 }
 
 int
@@ -210,10 +203,8 @@ mcp_slot_emit (struct mcp_slot         *slot,
 	struct mcp_link *const out = stage ? stage->out : nullptr;
 	if (out) {
 		e = pipe_append(&out->pipe, fields, n);
-		if (!e && out->waits & MCP_LINK_READER) {
-			out->waits &= ~MCP_LINK_READER;
-			(void)mcp_slot_ready(out->reader);
-		}
+		if (!e)
+			mcp_slot_link_wake(out, MCP_LINK_READER);
 		return e;
 	}
 	/* The printed records are written a few KiB at a time, and before
@@ -265,10 +256,7 @@ mcp_slot_link_feed (struct mcp_link *link)
 	}
 	if (!e && !link->rest.len)
 		link->pipe.ended = 1;
-	if (link->waits & MCP_LINK_READER) {
-		link->waits &= ~MCP_LINK_READER;
-		(void)mcp_slot_ready(link->reader);
-	}
+	mcp_slot_link_wake(link, MCP_LINK_READER);
 	return e;
 }
 
@@ -297,10 +285,8 @@ mcp_slot_next (struct mcp_slot   *slot,
 		*line = e ? 0 : ++stage->taken;
 		/* A writer that waits for room goes on once half of the pipe is
 		 * free, so that it writes many records at a time. */
-		if (in->waits & MCP_LINK_WRITER && in->pipe.tail - in->pipe.head <= PIPE_LIMIT / 2) {
-			in->waits &= ~MCP_LINK_WRITER;
-			(void)mcp_slot_ready(in->writer);
-		}
+		if (in->pipe.tail - in->pipe.head <= PIPE_LIMIT / 2)
+			mcp_slot_link_wake(in, MCP_LINK_WRITER);
 		if (e == EAGAIN)
 			in->waits |= MCP_LINK_READER;
 		return e;
@@ -515,6 +501,58 @@ mcp_slot_stage_end (struct mcp_slot *slot)
 	mcp_slot_stages_stop(g, k, k);
 	if (k + 1 == g->n)
 		(void)mcp_slot_ready(g->parent);
+}
+
+int
+mcp_slot_stage_trade (struct mcp_slot  *slot,
+                      struct mcp_stage *mirror)
+{
+	struct mcp_stage *const stage = container_of(slot, struct mcp_stage, slot);
+	bool waits = false;
+	/* The records go to the next stage, unless its pipe is full or cannot
+	 * hold them too: the reader wakes the stage once it has taken
+	 * records. */
+	struct mcp_link *const out = stage->out;
+	struct pipe *const owed = out ? &mirror->out->pipe : nullptr;
+	if (owed && owed->head < owed->tail) {
+		int const e = pipe_full(&out->pipe) ? EFBIG : pipe_move(&out->pipe, owed);
+		if (e == ENOMEM)
+			return e;
+		if (e) {
+			out->waits |= MCP_LINK_WRITER;
+			waits = true;
+		} else {
+			mirror->out->waits = 0;
+			mcp_slot_link_wake(out, MCP_LINK_READER);
+		}
+	}
+	struct mcp_link *const in = stage->in;
+	if (!in || flag_how(mirror->slot.flags))
+		return waits ? EAGAIN : 0;
+	/* The text of a writer that has ended becomes records as the pipe has
+	 * room, and the records go to the stand-in, unless they would be too
+	 * many for one pipe: the stand-in reads its own first. */
+	struct mcp_link *const got = mirror->in;
+	in->waits &= ~MCP_LINK_READER;
+	int e = !in->rest.len || pipe_full(&in->pipe) ? 0 : mcp_slot_link_feed(in);
+	if (e)
+		return e;
+	e = pipe_move(&got->pipe, &in->pipe);
+	if (e == ENOMEM)
+		return e;
+	if (!e) {
+		got->pipe.ended = in->pipe.ended;
+		mcp_slot_link_wake(in, MCP_LINK_WRITER);
+	}
+	if (got->waits) {
+		if (got->pipe.head < got->pipe.tail || got->pipe.ended) {
+			got->waits = 0;
+		} else {
+			in->waits |= MCP_LINK_READER;
+			waits = true;
+		}
+	}
+	return waits ? EAGAIN : 0;
 }
 
 void

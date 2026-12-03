@@ -22306,19 +22306,24 @@ def check_bfft(binary, up, bfft):
           "its pages, refused actions, widths, numbers, lines and arguments: PASS")
 
 
-def check_away(binary, up, collatz, bfft):
+def check_away(binary, up, collatz, bfft, plugin):
     """Calls on idle loops (src/mcp_away.c): the steps of a call of collatz or
     bfft, whose kinds have TOOL_AWAY, run on another client loop that serves
     no connection and runs no task, and on the loop of the call if no loop
     is idle. The outputs are the same with one loop and with four, an output
     of megabytes comes home a share at a time, a call that fails on the
-    runner fails at home, a client's job runs on an idle loop too, and a
+    runner fails at home, a client's job runs on an idle loop too, the
+    stages of pipelines run on idle loops and give the same outputs, also
+    next to a stage of test_records, whose kind has no TOOL_AWAY, and a
     client that closes its connection cancels the steps on the runner."""
     with tempfile.TemporaryDirectory() as d:
         path = f"{os.path.realpath(d)}/askai.json"
+        members = grouped({"url": up.url(), "plugins": [{"path": collatz}, {"path": bfft},
+                                                         {"path": plugin}],
+                           "client-jobs": True})
+        members.setdefault("tools", {})["pipeline"] = {"enabled": True}
         with open(path, "w") as f:
-            json.dump(grouped({"url": up.url(), "plugins": [{"path": collatz}, {"path": bfft}],
-                               "client-jobs": True}), f)
+            json.dump(members, f)
         os.chmod(path, 0o600)
 
         def call(ai, name, **arguments):
@@ -22356,6 +22361,50 @@ def check_away(binary, up, collatz, bfft):
         assert not results[1][0].get("isError") and results[1][2]["isError"] and \
             text_of(results[1][2]).startswith("The output is over 16777216 bytes at step ")
 
+        # The stages of a pipeline run on idle loops, and their records go
+        # through the loop of the pipeline a pipe full at a time: stages that
+        # wait for each other, a writer that stops in the groups of a number,
+        # text whose lines become records when its stage ends, numbers of
+        # 2^20 bits, more stages than idle loops, stages of test_records on
+        # the loop of the pipeline between them, and a stage that fails.
+        def step(tool, **arguments):
+            return {"tool": tool, "arguments": arguments}
+
+        huge = rng.getrandbits(1 << 20) | 1 << ((1 << 20) - 1)
+        enc = step("bfft", action="enc", bits=32)
+        dec = step("bfft", action="dec", bits=32)
+        same = step("test_records")
+        pipelines = (
+            {"input": numbers, "calls": [enc, dec]},
+            {"input": numbers, "calls": [enc, dec, enc, dec, enc, dec]},
+            {"input": numbers, "calls": [same, enc, same, dec, same]},
+            {"calls": [step("collatz", action="number", bits=2000, seed=7, steps=9000),
+                       step("bfft", action="enc", bits=4096),
+                       step("bfft", action="dec", bits=4096)]},
+            {"calls": [step("collatz", action="groups", n="0b(10)^150000", steps=1),
+                       step("bfft", action="enc", bits=8)]},
+            {"calls": [step("collatz", action="number", n=1, triple=True, steps=2000, base=8),
+                       step("bfft", action="rev", bits=4096)]},
+            {"calls": [step("bfft", action="enc", bits=1 << 20, n=hex(huge)),
+                       step("bfft", action="dec", bits=1 << 20)]},
+            {"calls": [step("collatz", action="rows", n=27, steps=2),
+                       step("bfft", action="enc", bits=16)]})
+        piped = {}
+        for loops in (1, 4):
+            with Askai(binary, "-c", path, loops=loops) as ai:
+                piped[loops] = [call(ai, "pipeline", **arguments) for arguments in pipelines]
+                values = ai.metrics()
+                submitted = values["askai_tasks_submitted_total"]
+                assert submitted == values['askai_tasks_ended_total{end="done"}'] + \
+                    values['askai_tasks_ended_total{end="cancelled"}'], values
+                assert submitted == 0 if loops == 1 else submitted >= 200, values
+        assert piped[1] == piped[4]
+        want = "".join(f"0x{int(x):08x}\n" for x in numbers.split())
+        assert [text_of(r) for r in piped[4][:3]] == [want] * 3
+        assert text_of(piped[4][6]) == f"0x{huge:0{1 << 18}x}\n"
+        assert piped[4][7]["isError"] and text_of(piped[4][7]).startswith(
+            "Call 2 (bfft) failed: The number of line 1 of input must be an integer")
+
         # A client that closes its connection cancels the steps of its call
         # on the runner, which takes no more steps then. The sums of 65536
         # 1 bits take many seconds.
@@ -22379,7 +22428,8 @@ def check_away(binary, up, collatz, bfft):
             values = ai.metrics()
             assert values['askai_tasks_ended_total{end="cancelled"}'] == 1, values
     print("away: the same outputs with one loop and with four, outputs of megabytes in "
-          "parts, a failure on the runner, a client's job, a closed connection: PASS")
+          "parts, a failure on the runner, a client's job, pipelines, a closed "
+          "connection: PASS")
 
 
 def check_pipeline(binary, up, debruijn, bfft, collatz):
@@ -23549,7 +23599,7 @@ def main():
                       lambda binary, up: check_collatz(binary, up, collatz),
                       lambda binary, up: check_bfft(binary, up, bfft),
                       lambda binary, up: check_pipeline(binary, up, debruijn, bfft, collatz),
-                      lambda binary, up: check_away(binary, up, collatz, bfft),
+                      lambda binary, up: check_away(binary, up, collatz, bfft, plugin),
                       check_classes,
                       check_shutdown,
                       check_watchdog, check_stalled_stderr):
