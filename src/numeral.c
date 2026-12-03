@@ -315,6 +315,13 @@ numeral_decimal_print (uint64_t const *n,
                        size_t          digits,
                        struct dstr    *out)
 {
+	/* A number of one limb at most needs no libgmp. */
+	if (len <= 1) {
+		char text[UTIL_DECIMAL];
+		struct cstr_view const v = util_decimal(text + sizeof text, len ? n[0] : 0, 0);
+		int const e = numeral_zeros(out, v.len < digits ? digits - v.len : 0);
+		return e ? e : dstr_cat_n(out, v.data, v.len) ? 0 : ENOMEM;
+	}
 	/* mpn_get_str() destroys the limbs that it reads, and writes the
 	 * value of each digit, the highest first, with zeros before them,
 	 * into room for the digits and a byte more: 20 digits for a limb. */
@@ -327,11 +334,8 @@ numeral_decimal_print (uint64_t const *n,
 	unsigned char *const text = big ? malloc(len * 20 + 1) : small.digits;
 	int e = limbs && text ? 0 : ENOMEM;
 	if (!e) {
-		size_t count = 0;
-		if (len) {
-			memcpy(limbs, n, len * sizeof *limbs);
-			count = mpn_get_str(text, 10, limbs, (mp_size_t)len);
-		}
+		memcpy(limbs, n, len * sizeof *limbs);
+		size_t const count = mpn_get_str(text, 10, limbs, (mp_size_t)len);
 		size_t skip = 0;
 		while (skip < count && !text[skip])
 			++skip;
