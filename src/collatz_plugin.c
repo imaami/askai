@@ -111,7 +111,8 @@
 
 PLUGIN_MANIFEST(.name = "collatz", .tools = { "collatz" });
 
-static_assert(GMP_NUMB_BITS == 64 && _Generic((mp_limb_t)0, uint64_t: true, default: false),
+static_assert(GMP_NUMB_BITS == 64
+              && _Generic((mp_limb_t)0, uint64_t: true, default: false),
               "the limbs of libgmp are the uint64_t limbs of numeral.h");
 
 enum {
@@ -153,7 +154,8 @@ enum {
 	 * loop that reads the request */
 	COLLATZ_PLUGIN_FIRST   = 50000,
 };
-static_assert(COLLATZ_PLUGIN_BITS == 16777216 && COLLATZ_PLUGIN_LONGEST == 131072
+static_assert(COLLATZ_PLUGIN_BITS == 16777216
+              && COLLATZ_PLUGIN_LONGEST == 131072
               && JB_UINT_MAX == UINT64_C(18446744073709551614)
               && COLLATZ_PLUGIN_COLUMNS == 16, "the texts of the tool");
 static_assert(COLLATZ_PLUGIN_COLUMNS * (UTIL_DECIMAL + 1)
@@ -165,8 +167,9 @@ static_assert(COLLATZ_WORD_STEPS == 2048 && COLLATZ_WORD_BITS == 4096,
  * (collatz_tape.h). A number of a sequence is at most twice as long as a
  * number of COLLATZ_PLUGIN_BITS bits, and a call fails at a longer number,
  * before the cap is too long. */
-static_assert(((2 * (uint64_t)COLLATZ_PLUGIN_BITS + 1) * 100 / 33 + 1) * 5 / 4 + 3
-              <= COLLATZ_TAPE_BITS && COLLATZ_PLUGIN_LONGEST <= 2 * COLLATZ_PLUGIN_BITS
+static_assert(((2 * (uint64_t)COLLATZ_PLUGIN_BITS + 1) * 100 / 33 + 1)
+              * 5 / 4 + 3 <= COLLATZ_TAPE_BITS
+              && COLLATZ_PLUGIN_LONGEST <= 2 * COLLATZ_PLUGIN_BITS
               && COLLATZ_PLUGIN_SPACING == 65536 && COLLATZ_PLUGIN_BASE == 36
               && COLLATZ_PLUGIN_RANGE == 1000000000,
               "the cap of the tame start of a tape, and the texts");
@@ -371,17 +374,16 @@ collatz_plugin_parse_copies (struct cstr_view  unit,
 		*pos += count > room / unit.len ? room : count * unit.len;
 		return 0;
 	}
+	/* The count of the bits stops at MOST + 1. */
 	while (count--)
-		for (size_t k = unit.len; k--; ) {
-			if (unit.data[k] == '1') {
-				if (*pos >= MOST)
-					return ERANGE;
-				if (n)
-					n[*pos / GMP_NUMB_BITS] |=
-						(mp_limb_t)1 << *pos % GMP_NUMB_BITS;
-			}
-			if (*pos <= MOST)
-				++*pos;
+		for (size_t k = unit.len; k--; *pos += *pos <= MOST) {
+			if (unit.data[k] != '1')
+				continue;
+			if (*pos >= MOST)
+				return ERANGE;
+			if (n)
+				n[*pos / GMP_NUMB_BITS] |=
+					(mp_limb_t)1 << *pos % GMP_NUMB_BITS;
 		}
 	return 0;
 }
@@ -698,7 +700,8 @@ struct collatz_plugin_call {
 	struct plugin_out           out;
 };
 static_assert(offsetof(struct collatz_plugin_call, top)
-              - offsetof(struct collatz_plugin_call, n) == 4 * sizeof (mp_limb_t *),
+              - offsetof(struct collatz_plugin_call, n)
+              == 4 * sizeof (mp_limb_t *),
               "the numbers of a call are the entries of numbers");
 
 /* Returns a new call of the action @p action in @p slot. The output of
@@ -842,10 +845,14 @@ collatz_plugin_call_parse (struct collatz_plugin_call *c,
 		 * second one its bits into the room for them. */
 		text = cstr_view_slice(text, 2, SIZE_MAX);
 		(void)collatz_plugin_parse_binary(text, nullptr, &bits, &e);
+
+		mp_size_t const room = (mp_size_t)bits / GMP_NUMB_BITS + 2;
+
 		if (!e)
-			e = collatz_plugin_call_room(c, (mp_size_t)(bits / GMP_NUMB_BITS + 2));
+			e = collatz_plugin_call_room(c, room);
 		if (!e)
-			c->at.limbs = collatz_plugin_parse_binary(text, c->n, &bits, &e);
+			c->at.limbs = collatz_plugin_parse_binary(text, c->n,
+			                                          &bits, &e);
 		return e ? e : c->at.limbs ? 0 : EINVAL;
 	}
 
@@ -947,7 +954,9 @@ collatz_plugin_call_read (struct collatz_plugin_call *c,
 
 	/* The room is a limb more than the number, for its product. */
 	if (bits) {
-		e = collatz_plugin_call_room(c, (mp_size_t)(bits / GMP_NUMB_BITS + 2));
+		mp_size_t const room = (mp_size_t)bits / GMP_NUMB_BITS + 2;
+
+		e = collatz_plugin_call_room(c, room);
 		if (!e)
 			c->at.limbs = collatz_plugin_random(c->n, bits, seed,
 			                                    c->on & A(RUNS));
@@ -978,7 +987,8 @@ collatz_plugin_call_read (struct collatz_plugin_call *c,
 
 	uint64_t const twice = 2 * collatz_bits(c->n, c->at.limbs);
 
-	c->longest = twice > COLLATZ_PLUGIN_LONGEST ? twice : COLLATZ_PLUGIN_LONGEST;
+	c->longest = twice > COLLATZ_PLUGIN_LONGEST ? twice
+	                                            : COLLATZ_PLUGIN_LONGEST;
 	return 0;
 }
 
@@ -2363,10 +2373,10 @@ static char const *const collatz_plugin_schemas[COLLATZ_PLUGIN_ARGS] = {
 		"{\"type\":[\"integer\",\"string\"],"
 		"\"description\":\"The number, from 1: a JSON integer of at "
 		"most 18446744073709551614, or a string of a number of up to "
-		"16777216 bits without a sign: hexadecimal after 0x, binary after "
-		"0b, octal after 0, else decimal. Binary digits can be items "
-		"with spaces between them: 1^5 is 5 copies of the digit, and "
-		"(10)^5 is 5 copies of the digits in the parentheses, so "
+		"16777216 bits without a sign: hexadecimal after 0x, binary "
+		"after 0b, octal after 0, else decimal. Binary digits can be "
+		"items with spaces between them: 1^5 is 5 copies of the digit, "
+		"and (10)^5 is 5 copies of the digits in the parentheses, so "
 		"0b1^3 0 (10)^2 is 0b11101010. The 0 bits at the low end of n "
 		"are removed before step 0. sums adds the count of the removed "
 		"bits to halvings if first is 0. For sweep: the first number of "
