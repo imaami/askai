@@ -208,17 +208,18 @@ numeral_read (uint64_t        *n,
 			return EINVAL;
 		zeros += zeros == i && !digit;
 	}
+	/* Without bits, a minus sign is refused, also before 0. */
+	if (negative && !bits)
+		return EDOM;
 	char const *const digits = text.data + zeros;
 	size_t const count = text.len - zeros;
 	int e = !count ? 0
 	      : base == 10 ? numeral_decimal(n, max, len, digits, count)
 	      : numeral_bits(n, max, len, digits, count, stdc_trailing_zeros(base));
-	if (e)
-		return e == ERANGE && negative && !bits ? EDOM : e;
-	if (!negative || !*len)
-		return 0;
+	if (e || !negative || !*len)
+		return e;
 	size_t const words = (bits + 63) / 64;
-	e = !bits ? EDOM : words > max ? ERANGE : 0;
+	e = words > max ? ERANGE : 0;
 	if (!e) {
 		/* 2^bits minus the number is the number minus 1 with its bits
 		 * inverted, if the number minus 1 is under 2^(bits-1). */

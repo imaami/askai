@@ -136,6 +136,10 @@ check_text (void)
 	CHECK(pipe_field_number(&six, number, 1, &len, 0) == ERANGE && !len);
 	struct pipe_field const neg = pipe_text(CSTR_VIEW("-1"), 0);
 	CHECK(pipe_field_number(&neg, number, 4, &len, 0) == EDOM && !len);
+	/* A minus sign before 0 is refused without bits too, and is 0 with. */
+	struct pipe_field const minus = pipe_text(CSTR_VIEW("-0"), 0);
+	CHECK(pipe_field_number(&minus, number, 4, &len, 0) == EDOM && !len);
+	CHECK(!pipe_field_number(&minus, number, 4, &len, 8) && !len && !number[0]);
 	CHECK(!pipe_field_number(&neg, number, 4, &len, 8) && number[0] == 0xff && len == 1);
 	struct pipe_field const wide = pipe_number(masks, 4, PIPE_DEC, 0, 0);
 	CHECK(!pipe_field_number(&wide, number, 4, &len, 0) && number[3] == 10548 && len == 4);

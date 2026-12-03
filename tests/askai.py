@@ -20221,8 +20221,13 @@ def check_debruijn(binary, up, debruijn):
                           "0b1" + "0" * 256, "9" * 400):
                 assert ok(ai, action="children", seq="0x04653adf", first=first) == "", first
                 assert ok(ai, action="ordered", order=5, first=first) == "", first
-            assert ok(ai, action="ordered", order=5, first="-0", limit=1) == \
-                ok(ai, action="unrank", order=5, rank="-0") == "0x04653adf 0.0.0\n"
+            # A minus sign is refused where no number is negative, also
+            # before 0, as it is for -1.
+            assert refused(ai, action="ordered", order=5, first="-0", limit=1) == \
+                "first must be a whole number from 0, and limit a whole number from 1 to 256."
+            assert refused(ai, action="unrank", order=5, rank="-0") == \
+                refused(ai, action="unrank", order=5, rank="-1") == \
+                "The rank argument must be a whole number from 0 to 2047 for order 5."
             # An output of several writes: 1000 children are 19000 bytes, and
             # the plugin writes about 4000 bytes at a time. Each line is the
             # output of expand for the mask of the line.
