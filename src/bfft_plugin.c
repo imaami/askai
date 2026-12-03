@@ -305,8 +305,11 @@ bfft_plugin_start (struct mcp_slot    *slot,
 		return;
 	}
 	/* json-c returns the text of a JSON integer as the string of the
-	 * value, so a text field reads both. */
-	struct pipe_field const field = pipe_text(cstr_view(json_object_get_string(n)), 0);
+	 * value, so a text field reads both. A string has its length, so a
+	 * NUL in it is a byte that is no digit, as in a line of input. */
+	struct cstr_view const text = json_object_is_type(n, json_type_string)
+	                            ? jb_view(n) : cstr_view(json_object_get_string(n));
+	struct pipe_field const field = pipe_text(text, 0);
 	int const e = bfft_plugin_result(c, &field, "The n argument");
 	if (e == EFBIG)
 		mcp_slot_tell(slot, CSTR_VIEW("The output would be over 16 MiB."), TOOL_FAILED);

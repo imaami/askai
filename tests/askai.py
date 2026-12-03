@@ -22313,7 +22313,7 @@ def check_bfft(binary, up, bfft):
                 [text for _, text in wrote], messages
             no_number = ("must be an integer without a + sign: hexadecimal after 0x, "
                          "binary after 0b, octal after 0, else decimal.")
-            for n in ("", "+1", "0x", "12a", "1 2"):
+            for n in ("", "+1", "0x", "12a", "1 2", "12\x003"):
                 assert refused(ai, action="enc", bits=8, n=n) == f"The n argument {no_number}", n
             for n in (256, "-129", "0x100", "-" + "1" * 80):
                 assert refused(ai, action="enc", bits=8, n=n) == \
