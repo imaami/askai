@@ -22255,10 +22255,12 @@ def check_bfft(binary, up, bfft):
 def check_pipeline(binary, up, debruijn, bfft, collatz):
     """The tool pipeline (src/pipeline.c), which --pipeline offers: debruijn
     into bfft against the calls of each tool, a round trip of four calls,
-    the input of the pipeline, a call that runs in many steps, the pages of
-    the output, failed calls and refused pipelines, a role that does not
-    grant a tool of a call, a pipeline as a client's job and as a turn's
-    call, and a client that closes its connection while a call runs."""
+    the input of the pipeline, a stage that runs in many steps, the pages of
+    the output, stages that wait for each other on full and empty pipes, a
+    number of 2^20 bits through a pipe, a tool that writes text into a
+    pipe, failed stages and refused pipelines, a role that does not grant a
+    tool of a call, a pipeline as a client's job and as a turn's call, and
+    a client that closes its connection while a stage runs."""
     plugins = [{"path": os.path.realpath(p)} for p in (debruijn, bfft, collatz)]
 
     def config(path, **more):
@@ -22322,6 +22324,27 @@ def check_pipeline(binary, up, debruijn, bfft, collatz):
                        input=ok(ai, "debruijn", **children["arguments"]))
             assert ok(ai, calls=[children, rank]) == ranks
             assert ok(ai, calls=[children, rank], offset=len(ranks) - 30) == ranks[-30:]
+            # The stages run together: 60000 numbers through enc and dec are
+            # more records than a pipe holds, so each stage waits for the
+            # other in turn.
+            rng = random.Random(5)
+            numbers = [rng.getrandbits(32) for _ in range(60000)]
+            assert ok(ai, input="".join(f"{x}\n" for x in numbers),
+                      calls=[step("bfft", action="enc", bits=32),
+                             step("bfft", action="dec", bits=32)]) == \
+                "".join(f"0x{x:08x}\n" for x in numbers)
+            # A number of 2^20 bits goes through a pipe as its limbs.
+            huge = rng.getrandbits(1 << 20) | 1 << ((1 << 20) - 1)
+            assert ok(ai, calls=[step("bfft", action="enc", bits=1 << 20, n=hex(huge)),
+                                 step("bfft", action="dec", bits=1 << 20)]) == \
+                f"0x{huge:0{1 << 18}x}\n"
+            # A tool that writes text gives the records of its lines when it
+            # ends, and the next stage reads the first field of each.
+            assert ok(ai, calls=[step("collatz", action="number", n=27),
+                                 step("bfft", action="rev", bits=8)]) == "0xd8\n"
+            assert ok(ai, calls=[step("collatz", action="sweep", n=1, count=20),
+                                 step("bfft", action="rev", bits=16)]) == \
+                "0x8000\n0xc000\n0xe000\n0x9000\n0x9800\n0xd800\n"
 
             # A call that fails ends the pipeline with its text.
             assert refused(ai, calls=[step("bfft", action="enc", bits=8, n=300), reenc]) == \
@@ -22418,9 +22441,10 @@ def check_pipeline(binary, up, debruijn, bfft, collatz):
             assert refused(ai, calls=[ordered, reenc]) == f"Call 2: bfft {no_tool}"
             assert ok(ai, calls=[ordered, rank]) == "".join(f"{k}\n" for k in range(64))
     print("pipeline: debruijn into bfft, a round trip of four calls, the input of the "
-          "pipeline, a call of many steps and the pages of the output, failed calls, "
-          "refused pipelines, a client's job, a turn's call and job, a closed "
-          "connection, a role without a tool of a call: PASS")
+          "pipeline, a stage of many steps and the pages of the output, stages that wait "
+          "on full and empty pipes, a number of 2^20 bits through a pipe, text into a "
+          "pipe, failed stages, refused pipelines, a client's job, a turn's call and job, "
+          "a closed connection, a role without a tool of a call: PASS")
 
 
 def check_godbolt(binary, up, godbolt):

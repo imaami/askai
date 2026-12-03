@@ -1256,6 +1256,9 @@ debruijn_plugin_start (struct mcp_slot    *slot,
 		               (int)other.len, other.data);
 		return;
 	}
+	/* The records of a pipe are the input, as the argument input is. */
+	if (mcp_slot_piped(slot))
+		seen |= A(INPUT);
 	size_t const action = cstr_view_index(debruijn_plugin_action_names, DEBRUIJN_PLUGIN_ACTIONS,
 	                                      jb_view(of[DEBRUIJN_PLUGIN_ARG_ACTION]));
 	if (action == DEBRUIJN_PLUGIN_ACTIONS) {

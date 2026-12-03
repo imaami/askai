@@ -326,8 +326,10 @@ typedef int mcp_record_fn (void                    *call,
 
 /**
  * Appends the record of the @p n fields at @p fields to the output of the
- * call in @p slot. askai prints the record as a line of the output of the
- * call (pipe_print() of src/pipe.h). Returns 0, EFAULT for nullptr, EINVAL
+ * call in @p slot. In a pipeline, the record goes to the pipe of the next
+ * stage as it is, and the kind yields when the pipe is full
+ * (mcp_slot_records()). Otherwise askai prints the record as a line of the
+ * output of the call (pipe_print() of src/pipe.h). Returns 0, EFAULT for nullptr, EINVAL
  * if the call has ended or for a field that pipe_append() refuses, EFBIG if
  * the output would grow past TOOL_OUTPUT_MAX, or ENOMEM.
  */
@@ -337,15 +339,25 @@ mcp_slot_emit (struct mcp_slot         *slot,
                struct pipe_field const *fields,
                size_t                   n);
 
+/** Returns true if the call in @p slot reads the records of a pipe: it is
+ *  a stage of a pipeline after the first (src/pipeline.h). Such a call has
+ *  no argument input, and its records come from the stage before it.
+ */
+EXPORT
+extern bool
+mcp_slot_piped (struct mcp_slot const *slot);
+
 /**
  * Runs @p fn with @p call for the records of the input of the call in
- * @p slot, which are the lines of the text of its argument input split into
- * text fields (pipe_split() of src/pipe.h). A line without a field is no
- * record. A call without the argument input has no records. The function
- * returns:
+ * @p slot: the records of the pipe that it reads (mcp_slot_piped()), or
+ * else the lines of the text of its argument input split into text fields
+ * (pipe_split() of src/pipe.h). A line without a field is no record. A
+ * call without either input has no records. The function returns:
  * - at the end of the input, after it has ended the call with its output;
  * - when @p fn returns an error: if the call has not ended, the function
  *   ends it, with a text for EFBIG, else as mcp_slot_fail() does;
+ * - when the pipe has no record yet, or the pipe that the call writes is
+ *   full: askai queues the step() of the kind when a record or room comes;
  * - after a quarter of a millisecond, or once it has split LOOP_STEP_PARSE
  *   bytes of text, after it has queued the step() of the kind of the call,
  *   which calls the function again.
@@ -479,56 +491,59 @@ mcp_slot_lend (struct mcp_slot  *slot,
                struct cstr_view  text);
 
 /**
- * Looks up the tool named @p name for a nested call of the call in @p slot
- * (mcp_slot_nested_start()): a tool of a plugin that askai loaded from a
- * file, which the caller of the call may call. A client may call the tools
- * that its role grants, and the turns of an ask call the tools that askai
- * lends them. Stores the id of the tool in @p *tool, and in @p *input
+ * Looks up the tool named @p name for a stage of the pipeline that the call
+ * in @p slot runs (mcp_slot_stages()): a tool of a plugin that askai loaded
+ * from a file, which the caller of the call may call. A client may call the
+ * tools that its role grants, and the turns of an ask call the tools that
+ * askai lends them. Stores the id of the tool in @p *tool, and in @p *input
  * whether the definition of the tool lists the argument input in its
  * inputSchema. Returns 0, EFAULT for nullptr, or ENOENT if there is no
  * such tool. This function is not exported.
  */
 extern int
-mcp_slot_nested_tool (struct mcp_slot const *slot,
-                      struct cstr_view       name,
-                      uint32_t              *tool,
-                      bool                  *input);
+mcp_slot_stage_tool (struct mcp_slot const *slot,
+                     struct cstr_view       name,
+                     uint32_t              *tool,
+                     bool                  *input);
 
 /**
- * Starts a call of the tool @p tool, an id of mcp_slot_nested_tool(), with
- * the arguments @p args as the nested call of the call in @p slot. The
- * function takes the reference @p args, also when it fails. The nested
- * call runs in a slot of its own (src/mcp_slot.h), with the request and the
- * user of @p slot, and starts in a later step of the loop. When it has
- * ended, askai queues the step() of the kind of @p slot, which reads the end
- * with mcp_slot_nested_output(). A call has at most one nested call. A new
- * nested call replaces the one that ended, and the output of that one is
- * then gone. askai drops the nested call with the call: when the call ends
- * with its request, and when a cancel drops it. The kind can lend the
- * output of the nested call to its call (mcp_slot_lend()), as the nested
- * call stays until the kind's drop() has returned.
+ * Runs a pipeline of @p n stages for the call in @p slot: calls of the
+ * tools @p tools, ids of mcp_slot_stage_tool(), with the arguments @p args,
+ * whose references the function takes, also when it fails. Each stage runs
+ * in a slot of its own, with the request and the user of @p slot, and all
+ * start in later steps of the loop. A pipe joins each stage to the next:
+ * the records that a stage writes (mcp_slot_emit()) are the records that
+ * the next stage reads (mcp_slot_records()), as they are, and the text
+ * output of a stage becomes records of its lines when the stage ends. The
+ * first stage reads its argument input, and the output of the last stage
+ * is its text. When a stage fails or the last stage has ended, askai queues
+ * the step() of the kind of @p slot, which reads the end with
+ * mcp_slot_staged(). askai drops the stages with the call. The kind can
+ * lend the output of the last stage to its call (mcp_slot_lend()), as the
+ * stages stay until the kind's drop() has returned.
  *
- * Returns 0, EFAULT if @p slot is nullptr, EINVAL if the call has ended,
- * EBUSY if the nested call of the call has not ended, or ENOMEM. Only the
- * built-in plugins start nested calls, so askai does not export this
- * function.
+ * Returns 0, EFAULT for nullptr, EINVAL if the call has ended, runs stages
+ * already or @p n is 0, or ENOMEM. Only the built-in plugins run
+ * pipelines, so askai does not export this function.
  */
 extern int
-mcp_slot_nested_start (struct mcp_slot    *slot,
-                       uint32_t            tool,
-                       struct json_object *args);
+mcp_slot_stages (struct mcp_slot           *slot,
+                 uint32_t const            *tools,
+                 struct json_object *const *args,
+                 size_t                     n);
 
 /**
- * Stores in @p *output the output of the nested call of the call in
- * @p slot, which stays valid until the next mcp_slot_nested_start() or until
- * askai drops the call. Returns 0 if the nested call completed, EIO if it
- * failed, with its text as the output, EINPROGRESS while it runs, ENOENT if
- * the call has no nested call, or EFAULT for nullptr. This function is not
- * exported.
+ * Stores in @p *stage the stage of the pipeline of the call in @p slot that
+ * failed, or the last stage, and in @p *output its output, which stays
+ * valid until askai drops the call. Returns 0 if the last stage has ended,
+ * EIO if a stage failed, with its text as the output, EINPROGRESS while the
+ * stages run, ENOENT if the call runs no stages, or EFAULT for nullptr.
+ * This function is not exported.
  */
 extern int
-mcp_slot_nested_output (struct mcp_slot const *slot,
-                        struct cstr_view      *output);
+mcp_slot_staged (struct mcp_slot const *slot,
+                 size_t                *stage,
+                 struct cstr_view      *output);
 
 /** Returns the maximum number of bytes of the call's output that its caller
  *  reads in one result. For a call made by a turn or a job, that is the

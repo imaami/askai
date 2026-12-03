@@ -1836,10 +1836,10 @@ The default is off.
 
 With `pipeline`, `askai` offers the tool `pipeline`, as a role allows, and
 lends it to the turns as a tool of a plugin. A call of `pipeline` runs 2 to
-8 calls of the tools of plugins in order, each with the output of the call
-before as its argument `input`, and its output is the output of the last
-call. Each call is checked against the role of the caller, as a direct call
-of its tool is. A change of `pipeline` needs a restart. The section
+8 calls of the tools of plugins together, as a shell runs a pipeline: a
+pipe of records joins each call to the next, and its output is the output
+of the last call. Each call is checked against the role of the caller, as
+a direct call of its tool is. A change of `pipeline` needs a restart. The section
 [Pipelines](../README.md#pipelines) of `README.md` describes the tool in
 detail.
 

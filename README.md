@@ -12,8 +12,8 @@ of its work, in a loop of turns that ends with its answer. With `--notes`, a
 tool `notes` provides notebooks to clients too. With `--client-jobs`, clients
 get the tools `background`, `jobs`, `wait` and `timer`, with which a client
 runs its calls as jobs while it does other work (below). With `--pipeline`,
-the tool `pipeline` runs calls of the tools of plugins in a row, each with
-the output of the call before as its input (below). A plugin that the
+the tool `pipeline` runs calls of the tools of plugins together, joined by
+pipes of records, as a shell runs a pipeline (below). A plugin that the
 configuration file lists adds tools of its own. The member `tools` of the file
 can contain the objects of the built-in tools with their options, and can deny
 tools to clients or to the other model (below).
@@ -1630,10 +1630,9 @@ and Unix users.
 ## Pipelines
 
 With `--pipeline`, `askai` offers the tool `pipeline`, which runs calls of
-the tools of plugins in order. Each call after the first gets the output of
-the call before as its argument `input`, and the output of the pipeline is
-the output of the last call, so the data between the calls never passes
-through the model:
+the tools of plugins as a shell runs a pipeline: all the calls run
+together, and a pipe joins each call to the next. The data between the
+calls never passes through the model:
 
 ```json
 { "calls": [
@@ -1642,32 +1641,44 @@ through the model:
     { "tool": "bfft", "arguments": { "action": "reenc", "bits": 64 } } ] }
 ```
 
-`input` is the argument that the tools share for this: lines that each
-start with an item, the text of a line up to its first space, tab or
-carriage return, after spaces and tabs (`src/plugin_in.h`). The item takes
-the place of the tool's one argument of an item: `n` for `bfft` and `seq`
-for `debruijn`. The output of `debruijn` and `collatz` starts each line
-with a number, so it is such an input. The `input` of the pipeline itself,
-if given, is the input of the first call.
+A pipe carries records, not text (`src/pipe.h`). A record is a row of
+fields, and a field is a number of any size, in 64-bit limbs, or a text,
+with how it prints. A tool writes its results as records
+(`mcp_slot_emit()` of `src/mcp.h`), and the next call reads them where they
+lie in the buffer of the pipe (`mcp_slot_records()`), so a number goes from
+`debruijn` to `bfft` as its limbs, never as digits. Text is made only where
+it is needed:
 
-A pipeline has 2 to 8 calls, and `pipeline` checks them all before the first
-starts. Each tool must be a tool of a plugin that the caller may call: a
-tool that the role of a client grants, or for the turns of an `ask_ai` call,
-a tool that the turns are lent. A call that gets input must be of a tool
-whose definition lists `input`. The arguments of a call cannot contain
-`input` or `offset`. A call that fails ends the pipeline with its text,
-such as `Call 2 (bfft) failed: The number of line 1 of input does not fit
-in 8 bits.` `offset` pages the output of the pipeline, as for other tools.
+- `askai` prints the records of the last call as the lines of the output
+  of the pipeline, the same lines that a direct call of the tool prints.
+- The `input` of the pipeline, which a model writes, and the argument
+  `input` of a direct call, are split into records of text fields, one
+  for each run of bytes that are no space or tab. A tool reads the number
+  of such a field when it needs it.
+- A tool that writes text, such as `collatz`, gives the records of its
+  lines when it ends.
 
-The calls run one after the other, each as a nested call of the call of
-`pipeline`, with the user of the caller (`mcp_slot_nested_start()` of
-`src/mcp.h`, in `src/mcp_slot.c`). A nested call starts in a step of the
-loop of its own, so the calls of other clients run between the calls and
-between the steps of a call. A client that closes its connection, or
-cancels the call, also ends the call that runs. `pipeline` can be a call of `background`, of a client or of the
-turns. The output of a call is at most 16 MiB, and its copy into the
-`input` of the next call is the only copy: the pipeline lends the output of
-its last call.
+A pipe holds 64 KiB of records. A call that has filled its pipe waits
+until the next call has taken half of it, and a call that has taken every
+record waits for the next record, so the calls take turns on the loop, and
+the calls of other clients run between their steps. When a call ends, the
+next call reads the end of its input. A call that ends before its input
+does ends the calls before it, as a broken pipe does, and a call that
+fails ends the others and the pipeline, with its text, such as `Call 2
+(bfft) failed: The number of line 1 of input does not fit in 8 bits.`
+`offset` pages the output of the pipeline, as for other tools.
+
+A pipeline has 2 to 8 calls, and `pipeline` checks them all before the
+first starts. Each tool must be a tool of a plugin that the caller may
+call: a tool that the role of a client grants, or for the turns of an
+`ask_ai` call, a tool that the turns are lent. A call after the first, and
+the first if the pipeline has `input`, must be of a tool whose definition
+lists `input`. The arguments of a call cannot contain `input` or `offset`.
+`pipeline` can be a call of `background`, of a client or of the turns.
+60000 numbers through `bfft` `enc` and then `dec` take 22 milliseconds,
+where `enc` alone takes 15, and a number of 2^20 bits goes through both in
+one record each, in 4 milliseconds with its 262144 hexadecimal digits in
+and out.
 
 ## Security
 

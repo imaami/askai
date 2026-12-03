@@ -1,11 +1,12 @@
 /** @file mcp_slot.h
  *
  * The slots of the tool calls that the MCP application of a client loop
- * runs (src/mcp.c), and the nested calls of a call. A slot runs one call
+ * runs (src/mcp.c), and the stages of a pipeline. A slot runs one call
  * at a time, and the call API of src/mcp.h works on slots. This header is
  * askai's own: a plugin sees a slot only through that API. src/mcp.c runs
  * the calls of the slots, and src/mcp_slot.c has the functions of a slot
- * that need nothing but the slot, and the nested calls.
+ * that need nothing but the slot, the records that a call reads and
+ * writes, and the stages of a pipeline.
  */
 #ifndef ASKAI_SRC_MCP_SLOT_H_
 #define ASKAI_SRC_MCP_SLOT_H_
@@ -26,6 +27,7 @@
 struct json_object;
 struct mcp_req;
 struct mcp_slot_io;
+struct mcp_stages;
 struct member;
 struct seen_read;
 struct web_wait;
@@ -35,8 +37,7 @@ enum mcp_role : uint8_t {
 	ROLE_OWN,    /* the request's own: the client's call, or the request's */
 	ROLE_TURN,   /* one of a turn's calls, whose result a turn takes */
 	ROLE_JOB,    /* a job a turn started in the background */
-	ROLE_NESTED, /* a call that another call started
-	                (mcp_slot_nested_start()), which takes its output */
+	ROLE_STAGE,  /* a stage of a pipeline (mcp_slot_stages()) */
 };
 
 /* A tool call that a request runs. It is the client's call or a call of a
@@ -89,8 +90,8 @@ struct mcp_slot {
 	struct mcp_slot_io  *io;       /* the record input and output of the
 	                                  call (src/mcp_slot.c), if it has
 	                                  any */
-	struct mcp_slot     *nested;   /* the call that it started with
-	                                  mcp_slot_nested_start(), if any,
+	struct mcp_stages   *stages;   /* the stages of the pipeline that it
+	                                  runs (mcp_slot_stages()), if any,
 	                                  which mcp_slot_drop() frees */
 	struct seen_read    *read;     /* the lines of a file that its output
 	                                  shows, for the ring of the calls
@@ -158,14 +159,8 @@ extern void
 mcp_slot_start (struct mcp_slot    *slot,
                 struct json_object *args);
 
-/** Drops the call in @p slot, and empties the slot for the next call. The
- *  storage of its output stays for reuse (src/mcp.c).
- */
-extern void
-mcp_slot_reset (struct mcp_slot *slot);
-
 /** Releases what the call in @p slot holds, as mcp_slot_drop() of
- *  src/mcp.c does, but not its nested call (src/mcp.c).
+ *  src/mcp.c does, but not its stages (src/mcp.c).
  */
 extern void
 mcp_slot_release (struct mcp_slot *slot);
@@ -184,18 +179,21 @@ mcp_slot_open (struct mcp_slot    *slot,
 extern void
 mcp_slot_shut (struct mcp_slot *slot);
 
-/** Handles the end of the call in @p slot, a nested call: queues the step()
- *  of the call that started it, which reads the end with
- *  mcp_slot_nested_output().
+/** Handles the end of the call in @p slot, a stage of a pipeline: its text
+ *  output goes to the pipe that it writes as records of its lines, and the
+ *  pipe ends. A stage that fails ends the other stages, and a stage that
+ *  ends before its input ends the stages before it. The step() of the
+ *  call of the pipeline runs when a stage has failed or the last stage has
+ *  ended (mcp_slot_staged()).
  */
 extern void
-mcp_slot_nested_end (struct mcp_slot *slot);
+mcp_slot_stage_end (struct mcp_slot *slot);
 
-/** Drops the nested call of the call in @p slot, if it has one, and frees
- *  the slot of the nested call, its arguments and its output. mcp_slot_drop()
+/** Drops the stages of the pipeline that the call in @p slot runs, if any,
+ *  and frees their slots, arguments, outputs and pipes. mcp_slot_drop()
  *  calls it after the kind of the call has let go of what it lent.
  */
 extern void
-mcp_slot_nested_free (struct mcp_slot *slot);
+mcp_slot_stages_free (struct mcp_slot *slot);
 
 #endif /* ASKAI_SRC_MCP_SLOT_H_ */

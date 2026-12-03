@@ -1,12 +1,16 @@
 /** @file mcp_slot.c
  *
  * The functions of a slot that need nothing but the slot, the records that
- * a call reads and writes, and the nested calls of a call (mcp_slot.h). A
- * nested call runs in a slot of its own, which mcp_slot_nested_start()
- * allocates beside a step that starts the call, so that the call never
- * starts inside a function of the call that started it. The nested call ends as a call of a turn does
- * (mcp_slot_done() of src/mcp.c), whose last act for the role ROLE_NESTED
- * is mcp_slot_nested_end().
+ * a call reads and writes, and the stages of a pipeline (mcp_slot.h).
+ *
+ * The stages of a pipeline are calls in slots of their own, which
+ * mcp_slot_stages() allocates with a step for each that starts its call,
+ * so that a call never starts inside a function of another call. A pipe
+ * joins each stage to the next, and a stage that waits for a record of its
+ * pipe, or for room in the pipe that it writes, parks until the other
+ * stage queues its step. A stage ends as a call of a turn does
+ * (mcp_slot_done() of src/mcp.c), whose last act for the role ROLE_STAGE is
+ * mcp_slot_stage_end().
  */
 #include <errno.h>
 #include <stdlib.h>
@@ -35,11 +39,40 @@ struct mcp_slot_io {
 	uint64_t            line;   /* the lines of input that are read */
 };
 
-/* The slot of a nested call. */
-struct mcp_nested {
-	struct mcp_slot  slot;    /* the call, in the role ROLE_NESTED */
-	struct loop_step start;   /* the step that starts the call */
-	struct mcp_slot *parent;  /* the call that started it */
+/* The bits of mcp_link::waits: the stage that waits for the pipe. */
+enum : uint32_t {
+	MCP_LINK_READER = 1U << 0,  /* the reader, for a record */
+	MCP_LINK_WRITER = 1U << 1,  /* the writer, for room */
+};
+
+/* A pipe between two stages of a pipeline. */
+struct mcp_link {
+	struct pipe      pipe;
+	struct mcp_slot *writer;  /* the stage that writes the pipe */
+	struct mcp_slot *reader;  /* the stage that reads it */
+	uint64_t         waits;   /* MCP_LINK_READER and MCP_LINK_WRITER;
+	                             widened over the padding */
+};
+
+struct mcp_stages;
+
+/* A stage of a pipeline: a call in a slot of its own. */
+struct mcp_stage {
+	struct mcp_slot    slot;    /* the call, in the role ROLE_STAGE */
+	struct loop_step   start;   /* the step that starts the call */
+	struct mcp_stages *group;   /* the stages of the pipeline */
+	struct mcp_link   *in;      /* the pipe that it reads, or nullptr */
+	struct mcp_link   *out;     /* the pipe that it writes, or nullptr */
+	uint64_t           taken;   /* the records of in that it took */
+};
+
+/* The stages of a pipeline and the pipes between them. */
+struct mcp_stages {
+	struct mcp_slot  *parent;   /* the call of the pipeline */
+	struct mcp_link  *links;    /* n - 1 pipes */
+	size_t            n;        /* the stages */
+	size_t            failed;   /* the stage that failed, or n */
+	struct mcp_stage  stages[]; /* n stages */
 };
 
 void *
@@ -116,6 +149,20 @@ mcp_slot_shut (struct mcp_slot *slot)
 	slot->io = nullptr;
 }
 
+/* Returns the stage of the call in @p slot, or nullptr if it is none. */
+static struct mcp_stage *
+mcp_slot_stage (struct mcp_slot *slot)
+{
+	return slot->role == ROLE_STAGE ? container_of(slot, struct mcp_stage, slot) : nullptr;
+}
+
+bool
+mcp_slot_piped (struct mcp_slot const *slot)
+{
+	return slot && slot->role == ROLE_STAGE &&
+	       container_of(slot, struct mcp_stage const, slot)->in;
+}
+
 int
 mcp_slot_emit (struct mcp_slot         *slot,
                struct pipe_field const *fields,
@@ -128,6 +175,17 @@ mcp_slot_emit (struct mcp_slot         *slot,
 		return EFAULT;
 	if (!n)
 		return EINVAL;
+	/* In a pipeline, the record goes to the next stage as it is. */
+	struct mcp_stage *const stage = mcp_slot_stage(slot);
+	struct mcp_link *const out = stage ? stage->out : nullptr;
+	if (out) {
+		e = pipe_append(&out->pipe, fields, n);
+		if (!e && out->waits & MCP_LINK_READER) {
+			out->waits &= ~MCP_LINK_READER;
+			(void)mcp_slot_ready(out->reader);
+		}
+		return e;
+	}
 	struct mcp_slot_io *const io = mcp_slot_io(slot);
 	if (!io)
 		return ENOMEM;
@@ -139,8 +197,8 @@ mcp_slot_emit (struct mcp_slot         *slot,
 
 /* Reads the next record of the input of the call in @p slot: stores views
  * of its fields, at most @p max, at @p fields, their number in @p *n and
- * the place of the record in @p *line. Returns 0, or ENODATA at the end of
- * the input.
+ * the place of the record in @p *line. Returns 0, EAGAIN if a pipe has no
+ * record yet, or ENODATA at the end of the input.
  */
 static int
 mcp_slot_next (struct mcp_slot   *slot,
@@ -149,6 +207,21 @@ mcp_slot_next (struct mcp_slot   *slot,
                size_t            *n,
                uint64_t          *line)
 {
+	struct mcp_stage *const stage = mcp_slot_stage(slot);
+	struct mcp_link *const in = stage ? stage->in : nullptr;
+	if (in) {
+		int const e = pipe_take(&in->pipe, fields, max, n);
+		*line = e ? 0 : ++stage->taken;
+		/* A writer that waits for room goes on once half of the pipe is
+		 * free, so that it writes many records at a time. */
+		if (in->waits & MCP_LINK_WRITER && in->pipe.tail - in->pipe.head <= PIPE_LIMIT / 2) {
+			in->waits &= ~MCP_LINK_WRITER;
+			(void)mcp_slot_ready(in->writer);
+		}
+		if (e == EAGAIN)
+			in->waits |= MCP_LINK_READER;
+		return e;
+	}
 	struct mcp_slot_io *const io = slot->io;
 	if (!io || !io->input)
 		return ENODATA;
@@ -182,7 +255,14 @@ mcp_slot_records (struct mcp_slot *slot,
 	uint64_t const until = clk_monotonic_ns() + TASK_SLICE_NS;
 	size_t parsed = 0;
 	int e = 0;
+	struct mcp_stage *const stage = mcp_slot_stage(slot);
+	struct mcp_link *const out = stage ? stage->out : nullptr;
 	for (bool first = true; ; first = false) {
+		/* A full pipe wakes the stage once its reader has taken records. */
+		if (out && pipe_full(&out->pipe)) {
+			out->waits |= MCP_LINK_WRITER;
+			return true;
+		}
 		if (!first && (parsed >= room || clk_monotonic_ns() >= until)) {
 			(void)mcp_slot_ready(slot);
 			return true;
@@ -195,6 +275,9 @@ mcp_slot_records (struct mcp_slot *slot,
 		size_t const bytes = slot->io ? slot->io->at - at : 0;
 		(void)loop_work(loop, LOOP_PARSE, bytes);
 		parsed += bytes;
+		/* The writer of the pipe wakes the stage with its next record. */
+		if (e == EAGAIN)
+			return true;
 		if (e)
 			break;
 		/* fn can end the call, and its kind's drop() can free call. */
@@ -211,88 +294,180 @@ mcp_slot_records (struct mcp_slot *slot,
 	return false;
 }
 
-/* The step of a nested call that starts the call. */
+/* The step of a stage that starts its call. */
 static void
-mcp_slot_nested_begin (struct loop      *loop,
-                       struct loop_step *step)
+mcp_slot_stage_begin (struct loop      *loop,
+                      struct loop_step *step)
 {
 	(void)loop;
-	struct mcp_nested *const n = container_of(step, struct mcp_nested, start);
-	/* Last, as the start may end the request, which frees n. */
-	mcp_slot_start(&n->slot, n->slot.args);
+	struct mcp_stage *const stage = container_of(step, struct mcp_stage, start);
+	/* Last, as the start may end the request, which frees the stage. */
+	mcp_slot_start(&stage->slot, stage->slot.args);
 }
 
 int
-mcp_slot_nested_start (struct mcp_slot    *slot,
-                       uint32_t            tool,
-                       struct json_object *args)
+mcp_slot_stages (struct mcp_slot           *slot,
+                 uint32_t const            *tools,
+                 struct json_object *const *args,
+                 size_t                     n)
 {
 	int e = mcp_slot_live(slot, 0, 0);
-	if (!e && slot->nested && !flag_how(slot->nested->flags))
-		e = EBUSY;
-	struct mcp_nested *n = slot && slot->nested
-	                     ? container_of(slot->nested, struct mcp_nested, slot) : nullptr;
-	if (!e && !n) {
-		n = malloc(sizeof *n);
-		if (!n) {
-			e = ENOMEM;
-		} else {
-			*n = (struct mcp_nested){
-				.slot = mcp_slot(slot->req, ROLE_NESTED),
-				.start.fn = mcp_slot_nested_begin,
-				.parent = slot,
-			};
-			slot->nested = &n->slot;
-		}
-	}
+	if (!e && (!tools || !args))
+		e = EFAULT;
+	if (!e && (!n || slot->stages))
+		e = EINVAL;
+	struct mcp_stages *const g = e ? nullptr : malloc(sizeof *g + n * sizeof *g->stages);
+	struct mcp_link *const links = e || n < 2 ? nullptr : calloc(n - 1, sizeof *links);
+	if (!e && (!g || (n > 1 && !links)))
+		e = ENOMEM;
 	if (e) {
-		json_object_put(args);
+		free(g);
+		free(links);
+		for (size_t k = 0; args && k < n; ++k)
+			json_object_put(args[k]);
 		return e;
 	}
-	/* The nested call that ended before lets go of its call, its arguments
-	 * and its output. The storage of its output stays for reuse. */
-	json_object_put(n->slot.args);
-	mcp_slot_reset(&n->slot);
-	n->slot.tool = (uint8_t)tool;
-	n->slot.args = args;
-	loop_ready_bulk(mcp_slot_loop(slot), &n->start);
+	*g = (struct mcp_stages){ .parent = slot, .links = links, .n = n, .failed = n };
+	for (size_t k = 0; k < n; ++k) {
+		struct mcp_stage *const stage = &g->stages[k];
+		*stage = (struct mcp_stage){
+			.slot     = mcp_slot(slot->req, ROLE_STAGE),
+			.start.fn = mcp_slot_stage_begin,
+			.group    = g,
+			.in       = k ? &links[k - 1] : nullptr,
+			.out      = k + 1 < n ? &links[k] : nullptr,
+		};
+		stage->slot.tool = (uint8_t)tools[k];
+		stage->slot.args = args[k];
+		if (k)
+			links[k - 1] = (struct mcp_link){
+				.writer = &g->stages[k - 1].slot,
+				.reader = &stage->slot,
+			};
+	}
+	slot->stages = g;
+	for (size_t k = 0; k < n; ++k)
+		loop_ready_bulk(mcp_slot_loop(slot), &g->stages[k].start);
 	return 0;
 }
 
 int
-mcp_slot_nested_output (struct mcp_slot const *slot,
-                        struct cstr_view      *output)
+mcp_slot_staged (struct mcp_slot const *slot,
+                 size_t                *stage,
+                 struct cstr_view      *output)
 {
-	if (!slot || !output)
+	if (!slot || !stage || !output)
 		return EFAULT;
+	*stage = 0;
 	*output = cstr_view(nullptr);
-	struct mcp_slot const *const nested = slot->nested;
-	if (!nested)
+	struct mcp_stages const *const g = slot->stages;
+	if (!g)
 		return ENOENT;
-	uint16_t const how = flag_how(nested->flags);
-	if (!how)
+	size_t const k = g->failed < g->n ? g->failed : g->n - 1;
+	struct mcp_slot const *const end = &g->stages[k].slot;
+	if (g->failed == g->n && !flag_how(end->flags))
 		return EINPROGRESS;
-	*output = cstr_view_span(mcp_slot_output(nested));
-	return how == FLAG_COMPLETED ? 0 : EIO;
+	*stage = k;
+	*output = cstr_view_span(mcp_slot_output(end));
+	return g->failed < g->n ? EIO : 0;
+}
+
+/* Ends the stages of @p g before the stage @p end, but not the stage
+ * @p keep, if they have not ended: they count as cancelled, and askai lets
+ * go of their calls, as a shell ends the commands of a pipeline.
+ */
+static void
+mcp_slot_stages_stop (struct mcp_stages *g,
+                      size_t             end,
+                      size_t             keep)
+{
+	for (size_t k = 0; k < end; ++k) {
+		struct mcp_stage *const stage = &g->stages[k];
+		if (k == keep || flag_how(stage->slot.flags))
+			continue;
+		mcp_slot_end(&stage->slot, FLAG_CANCELLED);
+		loop_unready(&stage->start);
+		mcp_slot_release(&stage->slot);
+	}
+}
+
+/* Appends the records of the lines of the text @p text to the pipe of
+ * @p link, and wakes its reader if it waits. Returns 0 or the error of
+ * pipe_append().
+ */
+static int
+mcp_slot_stage_split (struct mcp_link  *link,
+                      struct cstr_view  text)
+{
+	int e = 0;
+	for (struct cstr_view line = {}; !e && text.len; ) {
+		if (!cstr_view_cut(&text, '\n', &line)) {
+			line = text;
+			text = cstr_view(nullptr);
+		}
+		struct pipe_field fields[MCP_FIELDS];
+		size_t const n = pipe_split(line, fields, MCP_FIELDS);
+		if (n)
+			e = pipe_append(&link->pipe, fields, n);
+	}
+	if (link->waits & MCP_LINK_READER) {
+		link->waits &= ~MCP_LINK_READER;
+		(void)mcp_slot_ready(link->reader);
+	}
+	return e;
 }
 
 void
-mcp_slot_nested_end (struct mcp_slot *slot)
+mcp_slot_stage_end (struct mcp_slot *slot)
 {
-	(void)mcp_slot_ready(container_of(slot, struct mcp_nested, slot)->parent);
-}
-
-void
-mcp_slot_nested_free (struct mcp_slot *slot)
-{
-	struct mcp_slot *const nested = slot->nested;
-	if (!nested)
+	struct mcp_stage *const stage = container_of(slot, struct mcp_stage, slot);
+	struct mcp_stages *const g = stage->group;
+	size_t const k = (size_t)(stage - g->stages);
+	int e = flag_how(slot->flags) == FLAG_FAILED ? EIO : 0;
+	/* The text output of a stage that writes a pipe is records of its
+	 * lines, the end of the input of the next stage. */
+	if (!e && stage->out) {
+		e = mcp_slot_stage_split(stage->out, cstr_view_span(mcp_slot_output(slot)));
+		if (e) {
+			dstr_clear(&slot->answer);
+			slot->lent = span(nullptr, 0);
+			mcp_slot_end(slot, FLAG_FAILED);
+			(void)cstr_view_store(e == EFBIG ? CSTR_VIEW("The output would be over 16 MiB.")
+			                                 : CSTR_VIEW("Out of memory."), &slot->answer);
+		}
+		stage->out->pipe.ended = 1;
+	}
+	if (e) {
+		/* pipefail: the pipeline fails, and its other stages end. */
+		if (g->failed == g->n)
+			g->failed = k;
+		mcp_slot_stages_stop(g, g->n, k);
+		(void)mcp_slot_ready(g->parent);
 		return;
-	slot->nested = nullptr;
-	struct mcp_nested *const n = container_of(nested, struct mcp_nested, slot);
-	mcp_slot_release(nested);
-	loop_unready(&n->start);
-	json_object_put(nested->args);
-	dstr_cleanup(&nested->answer);
-	free(n);
+	}
+	/* A stage that ends before its input does ends the stages before it,
+	 * as a broken pipe does. */
+	mcp_slot_stages_stop(g, k, k);
+	if (k + 1 == g->n)
+		(void)mcp_slot_ready(g->parent);
+}
+
+void
+mcp_slot_stages_free (struct mcp_slot *slot)
+{
+	struct mcp_stages *const g = slot->stages;
+	if (!g)
+		return;
+	slot->stages = nullptr;
+	for (size_t k = 0; k < g->n; ++k) {
+		struct mcp_stage *const stage = &g->stages[k];
+		loop_unready(&stage->start);
+		mcp_slot_release(&stage->slot);
+		json_object_put(stage->slot.args);
+		dstr_cleanup(&stage->slot.answer);
+	}
+	for (size_t k = 0; k + 1 < g->n; ++k)
+		pipe_fini(&g->links[k].pipe);
+	free(g->links);
+	free(g);
 }

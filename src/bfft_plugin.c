@@ -10,7 +10,8 @@
  * The number of a call is the argument n, a JSON integer or a string that
  * numeral_read() reads (src/numeral.h), or the numbers are the first fields
  * of the records of the input of the call (mcp_slot_records()): the lines of
- * the argument input, or the records of the call before in a pipeline. A
+ * the argument input, or the records of the call before in a pipeline
+ * (mcp_slot_piped()). A
  * negative number stands for its two's complement in bits bits, and a
  * number that does not fit in bits bits is refused. A width of 2^27 bits is
  * 16 MiB, the most that a pipe holds (PIPE_MAX).
@@ -247,13 +248,14 @@ bfft_plugin_start (struct mcp_slot    *slot,
 	uint64_t const base = of[BFFT_PLUGIN_ARG_BASE] ? jb_uint(of[BFFT_PLUGIN_ARG_BASE], 0) : 16;
 	struct json_object *const n = of[BFFT_PLUGIN_ARG_N];
 	struct json_object *const input = of[BFFT_PLUGIN_ARG_INPUT];
+	bool const records = input || mcp_slot_piped(slot);
 	struct cstr_view const problem =
 		action == BFFT_PLUGIN_ACTIONS
 		? CSTR_VIEW("The action argument must be one of: "
 		            XL_JOIN(", ", ", ", BFFT_PLUGIN_ACTION_LIST(XL_TEXT)) ".")
 		: bits < 2 || bits > BFFT_PLUGIN_BITS || bits & (bits - 1)
 		? CSTR_VIEW("The bits argument must be a power of two from 2 to 134217728.")
-		: !n == !input
+		: !n == !records || (input && mcp_slot_piped(slot))
 		? CSTR_VIEW("Pass one number in n or lines in input.")
 		: base != 2 && base != 16
 		? CSTR_VIEW("The base argument must be 2 or 16.")
@@ -289,7 +291,7 @@ bfft_plugin_start (struct mcp_slot    *slot,
 		.action = (uint32_t)action,
 	};
 	*mcp_slot_own(slot) = c;
-	if (input) {
+	if (records) {
 		if (mcp_slot_records(slot, bfft_plugin_record, c))
 			(void)mcp_slot_park(slot);
 		return;

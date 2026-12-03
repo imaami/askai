@@ -382,7 +382,7 @@ struct mcp_static {
 	struct mcp_lending        lending;
 	tool_mask                 inputs;       /**< the tools whose definition
 	                                             lists the argument input,
-	                                             which mcp_slot_nested_tool()
+	                                             which mcp_slot_stage_tool()
 	                                             tells */
 	struct dstr               list_tail;    /**< closes a modern tools/list
 	                                             result after its tools */
@@ -1180,11 +1180,10 @@ mcp_req_slots_make (struct mcp_req *req)
 
 static void mcp_slot_drop (struct mcp_slot *slot);
 
-/* Drop the call in @p slot, a slot of a turn's calls or a nested call, and
- * empty the slot for the next call. The storage of its output stays for
- * reuse.
+/* Drop the call in @p slot, a slot of a turn's calls, and empty the slot
+ * for the next call. The storage of its output stays for reuse.
  */
-void
+static void
 mcp_slot_reset (struct mcp_slot *slot)
 {
 	mcp_slot_drop(slot);
@@ -1468,14 +1467,15 @@ mcp_slot_release (struct mcp_slot *slot)
  * HTTP request and its reply, puts the call's instance back
  * (instance_table_put()), clears the lent output and slot->shows, frees the
  * lines that the output shows, removes the call's step from the loop's
- * queue and frees the call's handle. Last, it drops the call's nested call,
- * if any, whose output the call's output can have been lent.
+ * queue and frees the call's handle. Last, it drops the stages of the
+ * pipeline that the call runs, if any, whose output the call's output can
+ * have been lent.
  */
 static void
 mcp_slot_drop (struct mcp_slot *slot)
 {
 	mcp_slot_release(slot);
-	mcp_slot_nested_free(slot);
+	mcp_slot_stages_free(slot);
 }
 
 /* Let go of the request's job, if it has one: cancel it while the request
@@ -3615,7 +3615,7 @@ mcp_req_lend_max (struct mcp_req const *req)
 size_t
 mcp_slot_window_max (struct mcp_slot const *slot)
 {
-	return slot->role == ROLE_OWN || slot->role == ROLE_NESTED ? TOOL_OUTPUT_MAX
+	return slot->role == ROLE_OWN || slot->role == ROLE_STAGE ? TOOL_OUTPUT_MAX
 	                                                          : mcp_req_lend_max(slot->req);
 }
 
@@ -5013,7 +5013,7 @@ mcp_slot_start (struct mcp_slot    *slot,
 /* Returns the id of the tool named @p name that the caller of the call in
  * @p slot may call, or TOOL_MAX if there is no such tool. A client may call
  * the tools that its role grants, and the turns of an ask call the tools
- * that askai lends them. A nested call may call none.
+ * that askai lends them. A stage of a pipeline may call none.
  */
 static uint32_t
 mcp_slot_find (struct mcp_slot const *slot,
@@ -5022,15 +5022,15 @@ mcp_slot_find (struct mcp_slot const *slot,
 	struct mcp_req const *const req = slot->req;
 	uint32_t const id = registry_find(req->mcp->st->reg, name, TOOL_MAX);
 	bool const may = slot->role == ROLE_OWN ? mcp_req_granted(req, id)
-	               : slot->role != ROLE_NESTED && mcp_req_lent_tool(req, id) == id;
+	               : slot->role != ROLE_STAGE && mcp_req_lent_tool(req, id) == id;
 	return may ? id : TOOL_MAX;
 }
 
 int
-mcp_slot_nested_tool (struct mcp_slot const *slot,
-                      struct cstr_view       name,
-                      uint32_t              *tool,
-                      bool                  *input)
+mcp_slot_stage_tool (struct mcp_slot const *slot,
+                     struct cstr_view       name,
+                     uint32_t              *tool,
+                     bool                  *input)
 {
 	if (!slot || !tool || !input || (!name.data && name.len))
 		return EFAULT;
@@ -5805,8 +5805,8 @@ mcp_slot_done (struct mcp_slot *slot)
 		[ROLE_TURN] = "tool call",
 		[ROLE_JOB]  = "background tool call",
 	};
-	if (slot->role == ROLE_NESTED) {
-		mcp_slot_nested_end(slot);
+	if (slot->role == ROLE_STAGE) {
+		mcp_slot_stage_end(slot);
 		return;
 	}
 	struct mcp_req *req = slot->req;
