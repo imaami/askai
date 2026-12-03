@@ -3188,10 +3188,8 @@ godbolt_catalog_takes (struct json_object *def)
 			.args   = args & ~(i == GODBOLT_LANGUAGES ? GODBOLT_COMPILER_FILTERS : 0),
 			.action = i,
 		};
-	struct json_object *takes = jb_takes(godbolt_action_names, godbolt_arg_names, forms,
-	                                     array_size(forms));
-	struct json_object *askai = jb_set_or_free(json_object_new_object(), "takes", takes);
-	return jb_set_or_free(def, "_meta", jb_set_or_free(json_object_new_object(), "askai", askai));
+	return jb_set_takes(def, jb_takes(godbolt_action_names, godbolt_arg_names, forms,
+	                                  array_size(forms)));
 }
 
 /* Returns the definition of the tool @p tool in godbolt_defs[] as a new

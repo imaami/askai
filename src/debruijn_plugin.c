@@ -1226,8 +1226,7 @@ debruijn_plugin_definition (void const *service)
 		"\"offset\":{\"type\":\"integer\",\"minimum\":0,\"description\":\""
 		TOOL_OFFSET_ABOUT "\"}},"
 		"\"required\":[\"action\"],\"additionalProperties\":false}"));
-	struct json_object *meta = jb_set_or_free(json_object_new_object(), "takes", takes);
-	return jb_set_or_free(def, "_meta", jb_set_or_free(json_object_new_object(), "askai", meta));
+	return jb_set_takes(def, takes);
 }
 
 /* Starts a call of debruijn in @p slot with the arguments @p args: checks

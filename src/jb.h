@@ -457,6 +457,18 @@ jb_takes (struct cstr_view const *actions,
 	return takes;
 }
 
+/** Sets the member takes of _meta.askai of the tool definition @p def to
+ *  @p takes, which the call consumes, and returns @p def. If the set fails,
+ *  the call frees @p def and returns nullptr.
+ */
+static inline struct json_object *
+jb_set_takes (struct json_object *def,
+              struct json_object *takes)
+{
+	struct json_object *const askai = jb_set_or_free(json_object_new_object(), "takes", takes);
+	return jb_set_or_free(def, "_meta", jb_set_or_free(json_object_new_object(), "askai", askai));
+}
+
 /** A parse a slice at a time; zeroed to begin. */
 struct jb_parser {
 	struct json_tokener *tok;

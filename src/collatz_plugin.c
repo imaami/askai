@@ -2628,12 +2628,7 @@ collatz_plugin_definition (void const *service)
 		                   "\"additionalProperties\":false}"),
 		"properties", properties));
 
-	struct json_object *meta =
-		jb_set_or_free(json_object_new_object(), "takes", takes);
-
-	return jb_set_or_free(def, "_meta",
-	                      jb_set_or_free(json_object_new_object(), "askai",
-	                                     meta));
+	return jb_set_takes(def, takes);
 }
 
 /* Reads the argument columns of table into @p columns, whose
