@@ -1,9 +1,11 @@
 /** @file numeral.c
  *
  * The text of whole numbers of any size (numeral.h). The digits of the
- * bases 2, 8 and 16 are bits, which go straight between the text and the
- * limbs. Decimal digits go through libgmp: mpn_set_str() and mpn_get_str()
- * convert the values of the digits, a byte each, to and from limbs, which
+ * bases 2, 8 and 16 are bits, which go straight from the text to the limbs,
+ * and the digits of the bases 2, 4 and 16 straight from the limbs to the
+ * text. The other digits go through libgmp: mpn_set_str() reads decimal
+ * digits, and mpn_get_str() writes those of the other bases. They convert
+ * the values of the digits, a byte each, to and from limbs, which
  * are the uint64_t limbs of numeral.h. The digit values, and the limbs that
  * libgmp writes or destroys, are on the stack for a number of up to
  * NUMERAL_SMALL digits. A longer number has them in memory of its own for
@@ -32,7 +34,13 @@ enum {
 	/* limbs of a number of NUMERAL_SMALL decimal digits and a limb more,
 	 * as 19 decimal digits are less than 2^64 */
 	NUMERAL_SMALL_LIMBS = NUMERAL_SMALL / 19 + 2,
+	/* digits of the base 3 for a limb, the most of any base from 3 on */
+	NUMERAL_BASE3_LIMB  = 41,
 };
+
+/* The digit of each value, for every base up to NUMERAL_BASE_MAX. */
+static char const numeral_digit[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+static_assert(sizeof numeral_digit == NUMERAL_BASE_MAX + 1, "a digit for each value");
 
 size_t
 numeral_width (uint64_t const *n,
@@ -256,7 +264,7 @@ numeral_zeros (struct dstr *out,
 	return 0;
 }
 
-/* Writes at @p text the @p count digits of the base 2^@p shift, 2 or 16,
+/* Writes at @p text the @p count digits of the base 2^@p shift, 2, 4 or 16,
  * of the number of @p len limbs at @p n, from its digit @p top down: the
  * digit top first. The digits go in from the lowest of the run up, a limb
  * at a time.
@@ -277,12 +285,12 @@ numeral_bits_run (uint64_t const *n,
 		size_t const take = per - below < i ? per - below : i;
 		uint64_t limb = digit / per < len ? n[digit / per] >> below * shift : 0;
 		for (size_t k = take; k--; limb >>= shift)
-			text[--i] = "0123456789abcdef"[limb & mask];
+			text[--i] = numeral_digit[limb & mask];
 		digit += take;
 	}
 }
 
-/* Appends to @p out the digits of the base 2^@p shift, 2 or 16, of the
+/* Appends to @p out the digits of the base 2^@p shift, 2, 4 or 16, of the
  * number of @p len limbs at @p n, without zero limbs above them, with zeros
  * before the digits up to @p digits digits. The digits go out from the
  * highest, in runs of a buffer on the stack. Returns 0 or ENOMEM.
@@ -306,42 +314,45 @@ numeral_bits_print (uint64_t const *n,
 	return 0;
 }
 
-/* Appends to @p out the decimal digits of the number of @p len limbs at
- * @p n, without zero limbs above them, with zeros before the digits up to
+/* Appends to @p out the digits of the base @p base, from 3 to
+ * NUMERAL_BASE_MAX, of the number of @p len limbs at @p n, one limb or
+ * more without zero limbs above them, with zeros before the digits up to
  * @p digits digits. Returns 0 or ENOMEM.
  */
 static int
-numeral_decimal_print (uint64_t const *n,
-                       size_t          len,
-                       size_t          digits,
-                       struct dstr    *out)
+numeral_radix_print (uint64_t const *n,
+                     size_t          len,
+                     unsigned        base,
+                     size_t          digits,
+                     struct dstr    *out)
 {
-	/* A number of one limb at most needs no libgmp. */
-	if (len <= 1) {
+	/* A decimal number of one limb needs no libgmp. */
+	if (len == 1 && base == 10) {
 		char text[UTIL_DECIMAL];
-		struct cstr_view const v = util_decimal(text + sizeof text, len ? n[0] : 0, 0);
+		struct cstr_view const v = util_decimal(text + sizeof text, n[0], 0);
 		int const e = numeral_zeros(out, v.len < digits ? digits - v.len : 0);
 		return e ? e : dstr_cat_n(out, v.data, v.len) ? 0 : ENOMEM;
 	}
-	/* mpn_get_str() destroys the limbs that it reads, and writes the
-	 * value of each digit, the highest first, with zeros before them,
-	 * into room for the digits and a byte more: 20 digits for a limb. */
+	/* mpn_get_str() destroys the limbs that it reads, unless the base is
+	 * a power of two, and writes the value of each digit, the highest
+	 * first, with zeros before them, into room for the digits of the
+	 * largest number of len limbs and a byte more. */
 	struct {
 		uint64_t      limbs[NUMERAL_SMALL_LIMBS];
-		unsigned char digits[NUMERAL_SMALL_LIMBS * 20 + 1];
+		unsigned char digits[NUMERAL_SMALL_LIMBS * NUMERAL_BASE3_LIMB + 1];
 	} small;
 	bool const big = len > array_size(small.limbs);
 	uint64_t *const limbs = big ? malloc(len * sizeof *limbs) : small.limbs;
-	unsigned char *const text = big ? malloc(len * 20 + 1) : small.digits;
+	unsigned char *const text = big ? malloc(len * NUMERAL_BASE3_LIMB + 1) : small.digits;
 	int e = limbs && text ? 0 : ENOMEM;
 	if (!e) {
 		memcpy(limbs, n, len * sizeof *limbs);
-		size_t const count = mpn_get_str(text, 10, limbs, (mp_size_t)len);
+		size_t const count = mpn_get_str(text, (int)base, limbs, (mp_size_t)len);
 		size_t skip = 0;
 		while (skip < count && !text[skip])
 			++skip;
 		for (size_t i = skip; i < count; ++i)
-			text[i] = (unsigned char)('0' + text[i]);
+			text[i] = (unsigned char)numeral_digit[text[i]];
 		size_t const kept = count - skip;
 		e = numeral_zeros(out, kept < digits ? digits - kept : 0);
 		if (!e && !dstr_cat_n(out, (char const *)text + skip, kept))
@@ -365,6 +376,11 @@ numeral_print (uint64_t const *n,
 		--len;
 	if (!digits)
 		digits = 1;
-	return base == 10 ? numeral_decimal_print(n, len, digits, out)
-	                  : numeral_bits_print(n, len, base == 2 ? 1 : 4, digits, out);
+	if (!len)
+		return numeral_zeros(out, digits);
+	/* The digits of a base 2^k whose k divides 64 lie within the limbs. */
+	unsigned const shift = stdc_trailing_zeros(base);
+	return base == 1U << shift && 64 % shift == 0
+	       ? numeral_bits_print(n, len, shift, digits, out)
+	       : numeral_radix_print(n, len, base, digits, out);
 }

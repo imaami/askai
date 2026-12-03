@@ -21,6 +21,9 @@
 
 struct dstr;
 
+/** The largest base of numeral_print(), whose digits are 0 to 9 and a to z. */
+enum { NUMERAL_BASE_MAX = 36 };
+
 /** Returns the bit width of the number of @p len limbs at @p n: 0 for 0,
  *  else the index of its highest set bit plus 1.
  */
@@ -77,8 +80,9 @@ numeral_read (uint64_t        *n,
               size_t           bits);
 
 /** Appends to @p out the digits of the number of @p len limbs at @p n in the
- *  base @p base, 2, 10 or 16, with zeros before them up to @p digits
- *  digits, and at least one digit. Returns 0 or ENOMEM.
+ *  base @p base, from 2 to NUMERAL_BASE_MAX, with the digits 0 to 9 and a
+ *  to z, with zeros before them up to @p digits digits, and at least one
+ *  digit. Returns 0 or ENOMEM.
  */
 extern int
 numeral_print (uint64_t const *n,
