@@ -22176,12 +22176,14 @@ def check_collatz(binary, up, collatz):
           "numbers, limits and arguments: PASS")
 
 
-def check_bfft(binary, up, bfft):
+def check_bfft(binary, up, bfft, morton):
     """The bfft plugin (src/bfft_plugin.c): the tool bfft with each action at
     each width, against a model of the transforms in Python, numbers in n
-    and lines of input, an input that takes many steps, and the arguments
-    that the tool refuses."""
+    and lines of input, lines of several numbers with fields, the x and y
+    of morton deinterleave through a pipeline, an input that takes many
+    steps, and the arguments that the tool refuses."""
     bfft = os.path.realpath(bfft)
+    morton = os.path.realpath(morton)
 
     def split(d, bits):
         half = bits // 2
@@ -22220,42 +22222,52 @@ def check_bfft(binary, up, bfft):
     def hexa(v, bits):
         return f"0x{v:0{(bits + 3) // 4}x}\n"
 
-    def call(ai, **arguments):
-        status, _, body = ai.rpc("tools/call", {"name": "bfft", "arguments": arguments})
+    def line(values, bits):
+        return " ".join(f"0x{v:0{(bits + 3) // 4}x}" for v in values) + "\n"
+
+    def call(ai, name="bfft", **arguments):
+        status, _, body = ai.rpc("tools/call", {"name": name, "arguments": arguments})
         assert status == 200 and "result" in body, (status, body)
         return body["result"]
 
-    def ok(ai, **arguments):
-        result = call(ai, **arguments)
+    def ok(ai, name="bfft", **arguments):
+        result = call(ai, name, **arguments)
         assert not result.get("isError"), (arguments, result)
         return text_of(result)
 
-    def refused(ai, **arguments):
-        result = call(ai, **arguments)
+    def refused(ai, name="bfft", **arguments):
+        result = call(ai, name, **arguments)
         assert result.get("isError"), (arguments, result)
         return text_of(result)
+
+    def step(tool, **arguments):
+        return {"tool": tool, "arguments": arguments}
 
     with tempfile.TemporaryDirectory() as d:
         path = f"{os.path.realpath(d)}/askai.json"
         with open(path, "w") as f:
-            json.dump(grouped({"url": up.url(), "plugins": [{"path": bfft}],
-                               "upstream-tools": True}), f)
+            json.dump(grouped({"url": up.url(), "plugins": [{"path": bfft}, {"path": morton}],
+                               "upstream-tools": True, "pipeline": True}), f)
         os.chmod(path, 0o600)
         with Askai(binary, "-c", path, loops=1) as ai:
             tools = ai.rpc("tools/list")[2]["result"]["tools"]
-            assert [t["name"] for t in tools] == ["ask_ai", "bfft"], tools
-            schema = tools[1]["inputSchema"]
+            assert [t["name"] for t in tools] == ["ask_ai", "pipeline", "bfft", "morton"], tools
+            schema = tools[2]["inputSchema"]
             assert schema["properties"]["action"]["enum"] == ["enc", "dec", "reenc", "rev"] and \
                 schema["properties"]["bits"]["maximum"] == 1 << 26 and \
                 schema["properties"]["n"]["minimum"] == 1 - 2**63 and \
                 schema["properties"]["n"]["maximum"] == 2**64 - 2 and \
+                schema["properties"]["fields"]["minimum"] == 1 and \
+                schema["properties"]["fields"]["maximum"] == 16 and \
+                schema["properties"]["fields"]["default"] == 1 and \
                 schema["required"] == ["action", "bits"] and \
                 schema["additionalProperties"] is False and \
                 schema["properties"]["offset"]["description"] == OFFSET_ABOUT, schema
-            # Each action takes a number in n or lines in input.
-            takes = tools[1]["_meta"]["askai"]["takes"]
+            # Each action takes a number in n, or lines in input and the
+            # numbers of a line in fields.
+            takes = tools[2]["_meta"]["askai"]["takes"]
             assert takes == {action: [["bits", "n", "base", "offset"],
-                                      ["bits", "input", "base", "offset"]]
+                                      ["bits", "input", "fields", "base", "offset"]]
                              for action in models}, takes
 
             # The examples of the bfft experiments: enc of 0b0101 is 0b0011,
@@ -22297,6 +22309,38 @@ def check_bfft(binary, up, bfft):
             assert ok(ai, action="reenc", bits=64,
                       input="0x021d16a7b37e4ae3 0.1.100.10548\n") == \
                 hexa(reenc(0x021d16a7b37e4ae3, 64), 64)
+            # With fields, each line starts with that many numbers, each is
+            # transformed on its own, and the rest of a line is not read.
+            for bits in (2, 8, 64, 256):
+                rows = [[rng.getrandbits(bits) for _ in range(17)] for _ in range(5)]
+                for action, model in models.items():
+                    for fields in (1, 2, 3, 16):
+                        text = "".join(" ".join(f"{x:#x}" for x in row) + "\n" for row in rows)
+                        assert ok(ai, action=action, bits=bits, input=text, fields=fields) == \
+                            "".join(line([model(x, bits) for x in row[:fields]], bits)
+                                    for row in rows), (action, bits, fields)
+            assert ok(ai, action="rev", bits=8, input="1\t2 x\n\n 3 4\n", fields=2,
+                      base=2) == "0b10000000 0b01000000\n0b11000000 0b00100000\n"
+            # The x and y of morton deinterleave through a pipeline: x is the
+            # even bits of a number of 2k bits, and y the odd bits. enc of the
+            # number has enc of y in its high k bits, and reenc of the number
+            # has reenc of y there and reenc of x xor reenc of y below.
+            codes = [rng.getrandbits(32) for _ in range(300)] + [0, 2**32 - 1]
+            lanes = [split(v, 32) for v in codes]
+            for action, model in models.items():
+                assert ok(ai, "pipeline", input="".join(f"{v}\n" for v in codes),
+                          calls=[step("morton", action="deinterleave"),
+                                 step("bfft", action=action, bits=16, fields=2)]) == \
+                    "".join(line([model(x, 16), model(y, 16)], 16) for x, y in lanes), action
+            assert enc(codes[0], 32) == enc(lanes[0][1], 16) << 16 | (lanes[0][0] ^ lanes[0][1])
+            assert reenc(codes[0], 32) == \
+                reenc(lanes[0][1], 16) << 16 | (reenc(lanes[0][0], 16) ^ reenc(lanes[0][1], 16))
+            # Records of two numbers from bfft to bfft: dec inverts enc.
+            text = "".join(f"{x} {y}\n" for x, y in lanes)
+            assert ok(ai, "pipeline", input=text,
+                      calls=[step("bfft", action="enc", bits=16, fields=2),
+                             step("bfft", action="dec", bits=16, fields=2)]) == \
+                "".join(line(pair, 16) for pair in lanes)
             # An input that takes many steps of the loop, and its pages.
             numbers = [rng.getrandbits(32) for _ in range(60000)]
             want = "".join(hexa(reenc(x, 32), 32) for x in numbers)
@@ -22364,13 +22408,30 @@ def check_bfft(binary, up, bfft):
                 f"The number of line 3 of input {no_number}"
             assert refused(ai, action="enc", bits=8, input="1\n256\n") == \
                 "The number of line 2 of input does not fit in 8 bits."
+            assert refused(ai, action="enc", bits=8, n=1, fields=1) == \
+                "A call with n takes no argument fields."
+            for fields in (0, 17, -1, "2", 1.5):
+                assert refused(ai, action="enc", bits=8, input="1 2", fields=fields) == \
+                    "The fields argument must be a whole number from 1 to 16.", fields
+            assert refused(ai, action="enc", bits=8, input="1 2\n3\n", fields=2) == \
+                "Line 2 of input must start with 2 numbers."
+            assert refused(ai, action="enc", bits=8, input="1 2\n3 0x1g\n", fields=2) == \
+                f"Number 2 of line 2 of input {no_number}"
+            assert refused(ai, action="enc", bits=8, input="1 256\n", fields=2) == \
+                "Number 2 of line 1 of input does not fit in 8 bits."
+            # A record of the pipe of the call before has fewer fields.
+            assert refused(ai, "pipeline", input="5\n",
+                           calls=[step("bfft", action="enc", bits=8),
+                                  step("bfft", action="dec", bits=8, fields=2)]) == \
+                "Call 2 (bfft) failed: Line 1 of input must start with 2 numbers."
             assert refused(ai, action="enc", bits=8, n=1, other=1) == \
                 "other is not an argument of the tool."
             assert refused(ai, action="enc", bits=8, n=1, base=None) == \
                 "The base argument is null. Leave it out, or give it a value."
     print("bfft: each action at each width against a model, numbers in each notation, "
-          "negative numbers, lines of input with other text, an input of many steps and "
-          "its pages, refused actions, widths, numbers, lines and arguments: PASS")
+          "negative numbers, lines of input with other text, lines of several numbers, "
+          "morton deinterleave through a pipeline, an input of many steps and its pages, "
+          "refused actions, widths, numbers, lines and arguments: PASS")
 
 
 def check_morton(binary, up, morton):
@@ -23877,7 +23938,7 @@ def main():
                       lambda binary, up: check_godbolt(binary, up, godbolt),
                       lambda binary, up: check_debruijn(binary, up, debruijn),
                       lambda binary, up: check_collatz(binary, up, collatz),
-                      lambda binary, up: check_bfft(binary, up, bfft),
+                      lambda binary, up: check_bfft(binary, up, bfft, morton),
                       lambda binary, up: check_morton(binary, up, morton),
                       lambda binary, up: check_pipeline(binary, up, debruijn, bfft, collatz),
                       lambda binary, up: check_away(binary, up, collatz, bfft, plugin),

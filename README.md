@@ -2822,7 +2822,7 @@ plugin has no options:
 
 `bits` is the width of the numbers, a power of two from 2 to 2^26: a
 number of 2^26 bits is 8 MiB, and its record fits in a pipe, which holds
-16 MiB at most. As text, a number of 2^26 bits is 16 MiB of hexadecimal
+16 MiB at most, but a record of two such numbers does not. As text, a number of 2^26 bits is 16 MiB of hexadecimal
 digits, more than the output of a call can be, so at that width only a
 call whose numbers go to the next call of a pipeline can write them. The
 even bits of a number of 2k bits are its bits 0, 2, 4 and so on, as a
@@ -2848,10 +2848,14 @@ in the arguments that an AI writes, json-c stores a smaller integer as
 and a number outside that range is passed as a string. In place of `n`, `input` is lines that start with a number, such as
 the output of `debruijn` or `collatz`: the number of a line is its text up
 to the first space, tab or carriage return, after spaces and tabs, and a
-line without text is skipped. The output is a record of one number for
-each number, which askai prints as a line of `0x` and bits/4 hexadecimal
+line without text is skipped. With `fields` k, from 1 to 16, each line
+starts with k numbers, such as `x` and `y` of `morton` `deinterleave`, and
+each is transformed on its own; a line of fewer numbers fails the call.
+The output is a record for `n` and for each line, with the result of each
+number, which askai prints as a line of `0x` and bits/4 hexadecimal
 digits (one digit for 2 bits), or with `base` 2, `0b` and `bits` binary
-digits, and which the next call of a pipeline reads as it is. So `enc` of `0b0101` in 4 bits is `0x3`,
+digits, a space between two numbers, and which the next call of a
+pipeline reads as it is. So `enc` of `0b0101` in 4 bits is `0x3`,
 and `reenc` of 23745 in 16 bits is `0x66f1`, as the program `fft16` of the
 experiments printed it.
 
@@ -2862,7 +2866,7 @@ of 32-bit numbers take 15 milliseconds, and 20000 lines of 256-bit numbers
 25 milliseconds. A number that is not a number, or does not fit in `bits`
 bits, fails the call with the number of its line, and an output of more
 than 16 MiB fails the call too. Each action takes `bits` and `base` with
-`n` or with `input`, as `_meta.askai.takes` lists.
+`n`, or with `input` and `fields`, as `_meta.askai.takes` lists.
 
 ### The morton plugin
 
