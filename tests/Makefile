@@ -3,11 +3,11 @@ override TEST_DIR := $(dir $(realpath $(lastword $(MAKEFILE_LIST))))
 include $(TEST_DIR)../mk/o.mk
 $(call set-build-dir,$(TEST_DIR)../build)
 
-.PHONY: default check check-ai check-askai check-bfft check-buf check-build check-cdb check-chatgpt check-cli check-collatz check-completion \
-        check-cstr-view check-datauri check-debruijn check-dstr check-git-run check-jb check-handle check-instance check-journal check-ledger check-load \
+.PHONY: default check check-ai check-askai check-bfft check-buf check-build check-cage check-cdb check-chatgpt check-cli check-collatz \
+        check-completion check-cstr-view check-datauri check-debruijn check-dstr check-git-run check-jb check-handle check-instance check-journal check-ledger check-load \
         check-evidence check-finding check-graph check-member check-morton check-pipe check-ref check-seen check-store check-turn load load-build
 default:; @:
-check: | check-completion check-askai check-cli check-ai check-chatgpt check-jb check-cdb check-bfft check-buf check-build \
+check: | check-completion check-askai check-cli check-ai check-chatgpt check-jb check-cdb check-bfft check-buf check-build check-cage \
          check-collatz check-datauri check-debruijn check-handle check-turn check-instance check-git-run check-journal check-ledger \
          check-evidence check-finding check-graph check-member check-morton check-pipe check-ref check-seen check-store check-dstr \
          check-load
@@ -44,8 +44,8 @@ override TEST_FLAGS := -std=gnu23 -O2 -g -Wall -Wextra -Wpedantic -pthread
 # the rules in this makefile only. They are defined below the tab-completion
 # guard, so the root makefile does not import them and tab completion does
 # not offer them.
-.PHONY: all askai askai-cli bfft.so collatz.so debruijn.so godbolt.so morton.so test_plugin.so
-all askai askai-cli bfft.so collatz.so debruijn.so godbolt.so morton.so test_plugin.so:
+.PHONY: all askai askai-cage askai-cli bfft.so collatz.so debruijn.so godbolt.so morton.so test_plugin.so
+all askai askai-cage askai-cli bfft.so collatz.so debruijn.so godbolt.so morton.so test_plugin.so:
 	+$(MAKE) -C "$(TEST_DIR)../src" $@ O="$O"
 
 # Compares the targets that bash tab completion offers for make in the
@@ -59,6 +59,11 @@ check-completion:
 check-askai: | all
 	$(PYTHON) $(TEST_DIR)askai.py $Oaskai $Otest_plugin.so $Ogodbolt.so $Odebruijn.so $Ocollatz.so \
 	  $Obfft.so $Omorton.so
+
+# The words and the exit statuses of askai-cage, src/cage.c, and what its
+# cage, confine_program() of src/confine.c, refuses a Python program.
+check-cage: | askai-cage
+	$(PYTHON) $(TEST_DIR)cage.py $Oaskai-cage
 
 # Terminal editing, the Unix-socket CLI, and its argument handling.
 check-cli: $Otests/cli_io $Otests/cli_loop $Otests/cli_scrollback $Otests/cli_input $Otests/cli_slime \

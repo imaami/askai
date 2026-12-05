@@ -22,6 +22,7 @@ import sys
 SRC = """
     all
     askai clean-askai purge-askai
+    askai-cage clean-askai-cage purge-askai-cage
     askai-cli clean-askai-cli purge-askai-cli
     askai-open-browser clean-askai-open-browser purge-askai-open-browser
     bfft.so clean-bfft.so purge-bfft.so
@@ -36,7 +37,8 @@ SRC = """
 
 TESTS = """
     default
-    check check-ai check-askai check-bfft check-buf check-build check-cdb check-chatgpt check-cli
+    check check-ai check-askai check-bfft check-buf check-build check-cage check-cdb check-chatgpt
+    check-cli
     check-collatz
     check-completion check-cstr-view
     check-datauri check-debruijn
