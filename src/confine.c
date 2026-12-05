@@ -111,6 +111,12 @@ confine_seccomp (void)
 		__NR_fchmodat, __NR_fchown, __NR_fchownat, __NR_utimensat, __NR_setxattr,
 		__NR_lsetxattr, __NR_fsetxattr, __NR_removexattr, __NR_lremovexattr,
 		__NR_fremovexattr, __NR_truncate, __NR_ftruncate, __NR_fallocate,
+		/* What the user's other processes share by a key or a name, and
+		 * the placement of their memory. */
+		__NR_shmget, __NR_shmat, __NR_shmctl, __NR_msgget, __NR_msgsnd, __NR_msgrcv,
+		__NR_msgctl, __NR_semget, __NR_semop, __NR_semtimedop, __NR_semctl,
+		__NR_mq_open, __NR_mq_unlink, __NR_mq_timedsend, __NR_mq_timedreceive,
+		__NR_mq_notify, __NR_mq_getsetattr, __NR_migrate_pages, __NR_move_pages,
 #ifdef __x86_64__
 		__NR_chmod, __NR_chown, __NR_lchown, __NR_utime, __NR_utimes, __NR_futimesat,
 #endif

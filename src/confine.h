@@ -25,7 +25,10 @@ confine_limits (void);
  * call of another architecture kills the process, and the calls that
  * create sockets, run programs, trace or signal other processes, change
  * namespaces, the limits, priority or session of a process, or the mode,
- * owner, times, extended attributes or size of a file fail with EPERM.
+ * owner, times, extended attributes or size of a file fail with EPERM. So
+ * do the calls of System V shared memory, of the message queues and
+ * semaphores of System V, of POSIX message queues, and those that move the
+ * pages of a process.
  * Returns 0, ENOTSUP without Landlock or a seccomp filter, or the error
  * number.
  */
