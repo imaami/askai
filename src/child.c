@@ -28,6 +28,11 @@
 #include "tty.h"
 #include "util.h"
 
+/* A flag of memfd_create() that the headers of an older C library lack. */
+#ifndef MFD_NOEXEC_SEAL
+# define MFD_NOEXEC_SEAL 8U
+#endif
+
 /* The children spawned and not yet reaped, of every loop. */
 static _Atomic uint32_t alive;
 
@@ -300,18 +305,26 @@ child_cmd_exec (struct child_cmd const *cmd,
 	return e;
 }
 
-/* A file in memory that holds the bytes of @p in, read from its start, in
- * @p *fd; 0 or an error.
+/* Creates a file in memory with the bytes of @p in, and stores its
+ * descriptor, which reads from the start of the file, in @p *fd. The file
+ * is sealed: the child that reads it as its standard input can neither
+ * write it nor change its size, and cannot execute it either on a kernel
+ * with MFD_NOEXEC_SEAL. Returns 0 or the error number.
  */
 static int
 child_input (struct span  in,
              int         *fd)
 {
-	*fd = memfd_create("askai-input", MFD_CLOEXEC);
+	/* A kernel before 6.3 answers EINVAL to MFD_NOEXEC_SEAL. */
+	*fd = memfd_create("askai-input", MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
+	if (*fd < 0 && errno == EINVAL)
+		*fd = memfd_create("askai-input", MFD_CLOEXEC | MFD_ALLOW_SEALING);
 	if (*fd < 0)
 		return errno;
 	int e = util_write_all(*fd, in.ptr, in.len);
-	if (!e && lseek(*fd, 0, SEEK_SET))
+	if (!e && (lseek(*fd, 0, SEEK_SET) ||
+	           fcntl(*fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK |
+	                                   F_SEAL_SEAL)))
 		e = errno;
 	if (e)
 		util_close(fd);
