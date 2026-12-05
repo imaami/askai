@@ -2,6 +2,7 @@
 """End-to-end checks for the askai MCP server against fake AI endpoints."""
 
 import base64
+import concurrent.futures
 import errno
 import fcntl
 import fractions
@@ -816,7 +817,9 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "doc",
 # of a built-in tool: the object of the tool, and its name in that object.
 TOOL_MEMBERS = {"man": ("man", "enabled"), "git": ("git", "repositories"),
                 "git-timeout": ("git", "timeout"), "code": ("code", "compile-commands"),
-                "code-unconfined": ("code", "unconfined"), "notes": ("notes", "directory"),
+                "code-unconfined": ("code", "unconfined"),
+                "python": ("python", "program"), "lean": ("lean", "program"),
+                "lean-path": ("lean", "path"), "notes": ("notes", "directory"),
                 "client-jobs": ("jobs", "clients"), "pipeline": ("pipeline", "enabled")}
 ROOT_MEMBERS = {"agent", "transcripts"}
 # One-shot actions have no configuration-file members.
@@ -6515,7 +6518,8 @@ def check_logs(binary, up):
                 "files     off (the API takes none)"], told(ai)
             assert ai.listed("built-in tools for clients:") == [
                 "ask_ai      on", "man         off (--man)", "git         off (--git PATH)",
-                "code        off (--code REPO=FILE)", "notes       off (--notes DIR)",
+                "code        off (--code REPO=FILE)", "python      off (--python PROGRAM)",
+                "lean        off (--lean PROGRAM)", "notes       off (--notes DIR)",
                 "findings    off (--notes DIR)"] + [
                 f"{name:<10}  off (--client-jobs)"
                 for name in ("background", "jobs", "wait", "timer")] + [
@@ -6564,7 +6568,8 @@ def check_logs(binary, up):
                 f"URL       {up.url()}", "files     off (the API takes none)"], told(ai)
             assert ai.listed("built-in tools for clients:") == [
                 f"{name:<10}  on" for name in ("bro", "man", "test_task", "git")
-            ] + ["code        off (--code REPO=FILE)", "notes       on", "findings    on"] + [
+            ] + ["code        off (--code REPO=FILE)", "python      off (--python PROGRAM)",
+                 "lean        off (--lean PROGRAM)", "notes       on", "findings    on"] + [
                 f"{name:<10}  off (--client-jobs)"
                 for name in ("background", "jobs", "wait", "timer")] + [
                 "pipeline    off (--pipeline)"], told(ai)
@@ -15811,6 +15816,430 @@ def check_attach(binary, up):
           "log, other APIs, the token of an auth command: PASS")
 
 
+FAKE_CAGE = r"""#!PYTHON -I
+# A fake askai-cage. --check succeeds unless the file check-fails exists in
+# its directory. The run that asks lean for its version fails if the file
+# lean-fails exists there, writes nothing if lean-silent exists, and kills
+# itself if lean-killed exists. A run for a call writes its argv, its
+# environment and its standard input to last.json, and then does what the
+# first line of the input says.
+import json, os, resource, signal, sys, time
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+# A core file would change how the kernel reports a signal.
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+if sys.argv[1:] == ["--check"]:
+    if os.path.exists(here + "/check-fails"):
+        sys.stderr.write("askai-cage: Landlock: not supported by this kernel or "
+                         "processor\n")
+        sys.exit(125)
+    print("Landlock ABI 0, seccomp, fake")
+    sys.exit(0)
+program = sys.argv[sys.argv.index("--") + 1]
+if sys.argv[-1] == "--version":
+    if os.path.exists(here + "/lean-fails"):
+        sys.stderr.write("askai-cage: " + program + ": No such file or directory\n")
+        sys.exit(126)
+    if os.path.exists(here + "/lean-silent"):
+        sys.exit(0)
+    if os.path.exists(here + "/lean-killed"):
+        os.kill(os.getpid(), signal.SIGSEGV)
+    print("Lean (version 4.0.0, fake)\nmore")
+    sys.exit(0)
+if "-c" in sys.argv:
+    print("Python 3.0.0")
+    sys.exit(0)
+code = sys.stdin.read()
+with open(here + "/last.json", "w") as f:
+    json.dump({"argv": sys.argv, "env": dict(os.environ), "code": code}, f)
+first = code.split("\n", 1)[0]
+if first == "exit 3":
+    sys.stdout.write("partial")
+    sys.exit(3)
+if first == "silent":
+    sys.exit(0)
+if first == "cpu":
+    os.kill(os.getpid(), signal.SIGXCPU)
+if first == "segv":
+    os.kill(os.getpid(), signal.SIGSEGV)
+if first == "big":
+    sys.stdout.write("x" * ((256 << 10) + 4097))
+    sys.stdout.flush()
+    time.sleep(60)
+if first == "bytes":
+    sys.stdout.buffer.write(b"caf\xe9\n")
+    sys.exit(0)
+if first == "hang":
+    with open(here + "/hung", "a") as f:
+        f.write(str(os.getpid()) + "\n")
+    while not os.path.exists(here + "/release"):
+        time.sleep(0.01)
+    print("released")
+    sys.exit(0)
+sys.stdout.write("out: " + code)
+sys.stdout.flush()
+sys.stderr.write("err\n")
+"""
+
+
+def check_script(binary, up):
+    """The tools python and lean. With a fake askai-cage next to a copy of
+    askai: the values of --python, --lean and --lean-path that askai refuses,
+    the definitions, the command line, the environment and the input of
+    askai-cage for a call of each tool, with the paths resolved and those
+    that do not exist left out, the result of a call with its note, the code
+    that a call refuses, a cancelled call, four interpreters at a time, the
+    startup report and the reasons why a tool is off. With the real
+    askai-cage next to askai, unless the kernel has no Landlock: a Python
+    program that computes, one that the cage refuses a file, one that
+    cannot write its own text, and a cancelled call, after which neither
+    askai-cage nor the interpreter runs."""
+    def call(ai, name, error=False, **arguments):
+        status, _, body = ai.rpc("tools/call", {"name": name, "arguments": arguments})
+        assert status == 200 and bool(body["result"].get("isError")) == error, \
+            (arguments, body)
+        return text_of(body["result"])
+
+    def run(binary, *args, env):
+        return subprocess.run([binary, "-u", up.url(), *args], capture_output=True,
+                              text=True, timeout=10, env=env)
+
+    def state(ai, name):
+        """What the startup report says of the tool @p name."""
+        return next(item.split(None, 1)[1]
+                    for item in ai.listed("built-in tools for clients:")
+                    if item.split()[0] == name)
+
+    def children(pid):
+        """The process numbers of the children of the process @p pid."""
+        found = []
+        for name in os.listdir("/proc"):
+            if name.isdigit():
+                try:
+                    with open(f"/proc/{name}/stat") as f:
+                        if int(f.read().rsplit(")", 1)[1].split()[1]) == pid:
+                            found.append(int(name))
+                except OSError:
+                    pass
+        return found
+
+    def hung(bin):
+        """The process numbers of the fake helpers that hang."""
+        try:
+            with open(f"{bin}/hung") as f:
+                return [int(line) for line in f.read().split()]
+        except FileNotFoundError:
+            return []
+
+    with tempfile.TemporaryDirectory() as d:
+        d = os.path.realpath(d)
+        os.makedirs(f"{d}/home/bin")
+        os.makedirs(f"{d}/home/inside")
+        os.mkdir(f"{d}/home2")
+        os.symlink(f"{d}/home", f"{d}/link")
+        home = os.environ | {"HOME": f"{d}/home"}
+        # askai exits with status 2 for a program that is not an absolute
+        # path of the form PREFIX/bin/NAME, for a PREFIX or a directory of
+        # --lean-path that would let a caged program read the root, the
+        # home directory or the directories of the running system, and for
+        # --lean-path without --lean.
+        form = "PROGRAM must be an absolute path of the form PREFIX/bin/NAME, such as " \
+               "/usr/bin/python3: "
+        contains = "the directory above the directory of PROGRAM contains the home " \
+                   "directory: "
+        live = "is /proc, /sys, /dev or /run, or in one of them: "
+        lean = ("--lean", "/opt/lean/bin/lean", "--lean-path")
+        for args, message in (
+                (("--python", "python3"), f"--python: {form}python3"),
+                (("--python", "/python3"), f"--python: {form}/python3"),
+                (("--lean", "/bin/lean"), f"--lean: {form}/bin/lean"),
+                (("--python", "/tmp/py/python3"), f"--python: {form}/tmp/py/python3"),
+                (("--lean", "/opt/bin/x/lean"), f"--lean: {form}/opt/bin/x/lean"),
+                (("--python", "/opt/py/bin/"), f"--python: {form}/opt/py/bin/"),
+                (("--python", f"{d}/home/bin/python3"),
+                 f"--python: {contains}{d}/home/bin/python3"),
+                (("--lean", f"{d}/bin/lean"), f"--lean: {contains}{d}/bin/lean"),
+                (("--lean", f"{d}/link/bin/lean"), f"--lean: {contains}{d}/link/bin/lean"),
+                (("--lean-path", "/opt/lean/lib"), "--lean-path needs --lean"),
+                ((*lean, "/opt/a:lib"), "--lean-path: a directory is not an absolute path: lib"),
+                ((*lean, "/opt/a::/"), "--lean-path: a directory is the root directory: /"),
+                ((*lean, f"{d}/home/.."),
+                 f"--lean-path: a directory contains the home directory: {d}/home/.."),
+                ((*lean, f"{d}/home2:{d}/link"),
+                 f"--lean-path: a directory contains the home directory: {d}/link"),
+                (("--python", "/dev/bin/python3"), "--python: the directory above the "
+                 f"directory of PROGRAM {live}/dev/bin/python3"),
+                ((*lean, "/opt/a:/proc/self"), f"--lean-path: a directory {live}/proc/self"),
+                ((*lean, "/sys/kernel"), f"--lean-path: a directory {live}/sys/kernel")):
+            proc = run(binary, *args, env=home)
+            assert proc.returncode == 2 and message in proc.stderr, (args, proc)
+        # Every caged program reads /usr, so the home directory must not be
+        # in /usr either.
+        proc = run(binary, "--lean", "/opt/lean/bin/lean", env=os.environ | {"HOME": "/usr/lib"})
+        assert proc.returncode == 2 and "--lean: /usr contains the home directory, and a " \
+            "program in askai-cage can read /usr" in proc.stderr, proc
+        # The home directory is also that of the password file, with
+        # another HOME and without HOME.
+        own = pwd.getpwuid(os.geteuid()).pw_dir
+        no_home = {k: v for k, v in os.environ.items() if k != "HOME"}
+        if os.path.isdir(own) and own != "/":
+            for env in (home, no_home):
+                proc = run(binary, *lean, own, env=env)
+                assert proc.returncode == 2 and \
+                    f"--lean-path: a directory contains the home directory: {own}" in \
+                    proc.stderr, proc
+        # A home directory that askai cannot resolve is not known.
+        if not os.access("/root", os.X_OK):
+            proc = run(binary, *lean, "/opt/a", env=no_home | {"HOME": "/root/askai-check"})
+            assert proc.returncode == 2 and "--lean: the home directory of askai's user " \
+                "cannot be determined: Permission denied" in proc.stderr, proc
+        # A user without an entry in the password file, here in a new user
+        # namespace: without HOME no home directory is known, and askai
+        # compares no path with nothing. With HOME, askai goes on to the
+        # paths.
+        stranger = ["unshare", "--user", "--map-user=54321", "--map-group=54321"]
+        if shutil.which("unshare") and \
+                subprocess.run([*stranger, "true"], capture_output=True).returncode == 0:
+            unknown = "--lean: the home directory of askai's user is not known: the " \
+                      "password file has no entry for the user, and HOME is not an " \
+                      "absolute path"
+            for env, message in ((no_home, unknown),
+                                 (no_home | {"HOME": "relative"}, unknown),
+                                 (home, "--lean-path: a directory is the root directory: /")):
+                proc = subprocess.run([*stranger, binary, "-u", up.url(), *lean, "/"],
+                                      capture_output=True, text=True, timeout=10, env=env)
+                assert proc.returncode == 2 and message in proc.stderr and \
+                    (message == unknown or unknown not in proc.stderr), (env.get("HOME"), proc)
+
+        # Without the options, askai offers neither tool.
+        with Askai(binary, "-u", up.url()) as ai:
+            assert [t["name"] for t in ai.rpc("tools/list")[2]["result"]["tools"]] == \
+                ["ask_ai"]
+            assert state(ai, "python") == "off (--python PROGRAM)" and \
+                state(ai, "lean") == "off (--lean PROGRAM)", ai.log
+            assert ai.listed("caged tools:") is None
+
+        # The fake helper next to a copy of askai.
+        bin = f"{d}/bin2/x"
+        os.makedirs(bin)
+        fake = shutil.copy(binary, f"{bin}/askai")
+        with open(f"{bin}/askai-cage", "w") as f:
+            f.write(FAKE_CAGE.replace("PYTHON", sys.executable))
+        os.chmod(f"{bin}/askai-cage", 0o755)
+        os.makedirs(f"{d}/toolchain/bin")
+        os.makedirs(f"{d}/lib/a")
+        os.makedirs(f"{d}/lib/b")
+        os.symlink(f"{d}/lib/b", f"{d}/lib/to-b")
+        lean = f"{d}/toolchain/bin/lean"
+        # A directory inside the home directory and a sibling of it are
+        # allowed. A directory that does not exist is not a word of
+        # askai-cage, and a symbolic link is resolved.
+        path = f"{d}/lib/a::{d}/lib/missing:{d}/lib/to-b:{d}/home/inside:{d}/home2"
+        options = ("--python", "/usr/bin/python3", "--lean", lean, "--lean-path", path)
+
+        def last():
+            with open(f"{bin}/last.json") as f:
+                return json.load(f)
+
+        with Askai(fake, "-u", up.url(), *options, env={"HOME": f"{d}/home"}) as ai:
+            tools = ai.rpc("tools/list")[2]["result"]["tools"]
+            assert [t["name"] for t in tools] == ["ask_ai", "python", "lean"], tools
+            for tool, words in ((tools[1], ("2 minutes", "60 seconds", "4 GiB", "256 KiB")),
+                                (tools[2], ("5 minutes", "20 minutes", "16 GiB"))):
+                assert tool["inputSchema"]["required"] == ["code"] and \
+                    list(tool["inputSchema"]["properties"]) == ["code"] and \
+                    all(w in tool["description"] for w in words), tool
+            assert ai.listed("caged tools:") == [
+                f"helper       {bin}/askai-cage",
+                "confinement  Landlock ABI 0, seccomp, fake"], ai.log
+            assert ai.listed("python tool:") == [
+                "program  /usr/bin/python3", "version  Python 3.0.0"], ai.log
+            assert ai.listed("lean tool:") == [
+                f"program  {lean}", "version  Lean (version 4.0.0, fake)"], ai.log
+            # What each interpreter can read: the resolved paths, without
+            # the directory that does not exist.
+            assert ai.listed("python can read:") == ["/usr"], ai.log
+            assert ai.listed("lean can read:") == [
+                "/usr", f"{d}/toolchain", f"{d}/lib/a", f"{d}/lib/b", f"{d}/home/inside",
+                f"{d}/home2"], ai.log
+
+            # The command line, the environment and the input of askai-cage.
+            # A program in /usr has no path word of its own.
+            parent = f"parent={ai.proc.pid}"
+            assert call(ai, "python", code="print(1)\n") == "out: print(1)\nerr\n"
+            assert last() == {
+                "argv": [f"{bin}/askai-cage", parent, "cpu=60", "memory=4096", "--",
+                         "/usr/bin/python3", "-IBu", "-"],
+                "env": {"LANG": "C.UTF-8", "HOME": "/nonexistent",
+                        "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1",
+                        "MKL_NUM_THREADS": "1"},
+                "code": "print(1)\n"}, last()
+            assert call(ai, "lean", code="#eval 1") == "out: #eval 1err\n"
+            assert last() == {
+                "argv": [f"{bin}/askai-cage", parent, "cpu=1200", "memory=16384",
+                         "threads=32", f"{d}/toolchain", f"{d}/lib/a", f"{d}/lib/b",
+                         f"{d}/home/inside", f"{d}/home2", "--", lean, "--stdin", "-j4",
+                         "--tstack=262144"],
+                "env": {"LANG": "C.UTF-8", "HOME": "/nonexistent", "LEAN_PATH": path},
+                "code": "#eval 1"}, last()
+
+            # The result: the output, and a note unless the interpreter
+            # wrote something and exited with status 0.
+            assert call(ai, "python", code="silent") == "[No output.]"
+            assert call(ai, "lean", code="silent") == "[No errors.]"
+            assert call(ai, "python", True, code="exit 3") == \
+                "partial\n\n[python exited with status 3.]"
+            assert call(ai, "lean", True, code="cpu") == \
+                "[lean used more than 1200 s of processor time, and was stopped.]"
+            assert call(ai, "python", True, code="cpu") == \
+                "[python used more than 60 s of processor time, and was stopped.]"
+            assert call(ai, "python", True, code="segv") == \
+                "[python was killed by signal 11.]"
+            assert call(ai, "python", True, code="big") == "x" * (256 << 10) + \
+                "\n\n[python wrote more than 256 KiB, and was stopped.]"
+            assert call(ai, "python", code="bytes") == "caf?\n"
+
+            # The code that a call refuses.
+            for arguments in ({}, {"code": ""}, {"code": 1}, {"code": ["print(1)"]},
+                              {"code": "x" * ((1 << 20) + 1)}):
+                assert call(ai, "python", True, **arguments) == \
+                    "The code argument must be a text of 1 byte to 1 MiB.", arguments
+            assert call(ai, "lean", code="silent\n" + "x" * ((1 << 20) - 7)) == "[No errors.]"
+
+            # A cancelled call: askai kills the interpreter, and the place
+            # of the call is free again.
+            results = []
+            thread = threading.Thread(target=lambda: results.append(ai.rpc(
+                "tools/call", {"name": "python", "arguments": {"code": "hang"}}, rpc_id=7)))
+            thread.start()
+            wait_for(lambda: len(hung(bin)) == 1)
+            assert ai.rpc("notifications/cancelled", {"requestId": 7}, rpc_id=None)[0] == 202
+            thread.join(5)
+            assert results[0][0] == 202 and results[0][2] is None, results
+            wait_for(lambda: not os.path.exists(f"/proc/{hung(bin)[0]}"))
+            os.remove(f"{bin}/hung")
+
+            # Four interpreters at a time, of both tools together. The
+            # cancelled call is not one of them.
+            with concurrent.futures.ThreadPoolExecutor(4) as pool:
+                calls = [pool.submit(call, ai, "lean" if i & 1 else "python", code="hang")
+                         for i in range(4)]
+                wait_for(lambda: len(hung(bin)) == 4)
+                assert call(ai, "python", True, code="print(1)") == \
+                    "4 calls of python and lean are running. Try again in a few seconds."
+                with open(f"{bin}/release", "w"):
+                    pass
+                assert [c.result(10) for c in calls] == ["released\n"] * 4
+            for _ in range(4):
+                assert call(ai, "python", code="again") == "out: againerr\n"
+
+        # askai-cage has room for 32 paths, the directory above the directory
+        # of bin among them.
+        for n, lean_state in ((31, "on"),
+                              (32, "off (more than 32 directories for askai-cage, with "
+                                   "the directory above the directory of bin)")):
+            for i in range(n):
+                os.makedirs(f"{d}/many/{i}", exist_ok=True)
+            many = ":".join(f"{d}/many/{i}" for i in range(n))
+            with Askai(fake, "-u", up.url(), "--lean", lean, "--lean-path", many) as ai:
+                assert state(ai, "lean") == lean_state, ai.log
+
+        # A tool is off, with the reason in the startup report, if its
+        # interpreter does not run in the cage, and both are off without a
+        # cage or without askai-cage.
+        for name, reason in (("lean-fails", f"askai-cage: {lean}: No such file or directory"),
+                             ("lean-silent", "lean wrote nothing"),
+                             ("lean-killed", "lean was killed by signal 11.")):
+            with open(f"{bin}/{name}", "w"):
+                pass
+            with Askai(fake, "-u", up.url(), *options) as ai:
+                assert [t["name"] for t in ai.rpc("tools/list")[2]["result"]["tools"]] == \
+                    ["ask_ai", "python"]
+                assert state(ai, "python") == "on" and \
+                    state(ai, "lean") == f"off ({reason})", ai.log
+                assert ai.listed("caged tools:") == [
+                    f"helper       {bin}/askai-cage",
+                    "confinement  Landlock ABI 0, seccomp, fake"], ai.log
+                assert ai.listed("python tool:") == [
+                    "program  /usr/bin/python3", "version  Python 3.0.0"], ai.log
+                assert ai.listed("lean tool:") is None and \
+                    ai.listed("lean can read:") is None, ai.log
+            os.remove(f"{bin}/{name}")
+        with open(f"{bin}/check-fails", "w"):
+            pass
+        why = "askai-cage: Landlock: not supported by this kernel or processor"
+        with Askai(fake, "-u", up.url(), *options) as ai:
+            assert [t["name"] for t in ai.rpc("tools/list")[2]["result"]["tools"]] == \
+                ["ask_ai"]
+            assert state(ai, "python") == state(ai, "lean") == f"off ({why})", ai.log
+            assert ai.listed("caged tools:") is None
+        os.remove(f"{bin}/askai-cage")
+        with Askai(fake, "-u", up.url(), "--python", "/usr/bin/python3") as ai:
+            assert state(ai, "python") == "off (no askai-cage beside askai)" and \
+                state(ai, "lean") == "off (--lean PROGRAM)", ai.log
+        # A role that names a tool that is off stops askai, as for any tool
+        # that askai does not offer.
+        with open(f"{d}/roles.json", "w") as f:
+            json.dump({"upstream": {"url": up.url()},
+                       "tools": {"python": {"program": "/usr/bin/python3"}},
+                       "roles": {"r": {"tools": ["ask_ai", "python"]}},
+                       "anonymous": {"loopback": "r"}}, f)
+        os.chmod(f"{d}/roles.json", 0o600)
+        proc = subprocess.run([fake, "-c", f"{d}/roles.json"], capture_output=True,
+                              text=True, timeout=10)
+        assert proc.returncode == 2 and "python" in proc.stderr, proc
+
+    # The real askai-cage. Only a kernel without Landlock excuses it, and
+    # the interpreter of this check must be one that the cage can run: in
+    # /usr/bin.
+    cage = os.path.join(os.path.dirname(os.path.abspath(binary)), "askai-cage")
+    python = os.path.realpath(sys.executable)
+    check = subprocess.run([cage, "--check"], capture_output=True, text=True, timeout=10)
+    assert check.returncode == 0 or check.stderr == why + "\n", check
+    real = check.returncode == 0 and os.path.dirname(python) == "/usr/bin"
+    if real:
+        with Askai(binary, "-u", up.url(), "--python", python) as ai:
+            assert state(ai, "python") == "on", ai.log
+            assert call(ai, "python", code="print(2 ** 100)\n") == \
+                "1267650600228229401496703205376\n"
+            assert call(ai, "python", True, code="open('/tmp/askai-check', 'w')\n").endswith(
+                "PermissionError: [Errno 13] Permission denied: '/tmp/askai-check'\n\n"
+                "[python exited with status 1.]")
+            assert call(ai, "python", code="import os\nprint(os.getcwd(), sorted(os.environ))\n") \
+                == "/ ['HOME', 'LANG', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS', " \
+                   "'OPENBLAS_NUM_THREADS']\n"
+            # The text of the program is its standard input, a file in
+            # memory that askai sealed: the program cannot write it.
+            assert call(ai, "python", code="import os\ntry:\n    os.write(0, b'x')\n"
+                        "    print('written')\nexcept PermissionError:\n"
+                        "    print('sealed')\n") == "sealed\n"
+            # The program cannot execute its own text either: the kernel
+            # refuses that from Linux 6.3 on, and before, the text is no
+            # program that the kernel can execute.
+            release = tuple(int(n) for n in re.match(r"(\d+)\.(\d+)",
+                                                     os.uname().release).groups())
+            assert call(ai, "python", code="import os\ntry:\n    os.execve(0, ['x'], {})\n"
+                        "except OSError as error:\n    print(error.errno)\n") in \
+                (("13\n",) if release >= (6, 3) else ("13\n", "8\n"))
+            # A cancelled call: askai kills the group of askai-cage, which
+            # is askai-cage and the interpreter that askai-cage waits for.
+            results = []
+            thread = threading.Thread(target=lambda: results.append(ai.rpc(
+                "tools/call", {"name": "python", "arguments": {
+                    "code": "import time\ntime.sleep(100)\n"}}, rpc_id=9)))
+            thread.start()
+            wait_for(lambda: [p for c in children(ai.proc.pid) for p in children(c)])
+            cages = children(ai.proc.pid)
+            both = cages + [p for c in cages for p in children(c)]
+            assert len(cages) == 1 and len(both) == 2, both
+            assert ai.rpc("notifications/cancelled", {"requestId": 9}, rpc_id=None)[0] == 202
+            thread.join(5)
+            assert results[0][0] == 202 and results[0][2] is None, results
+            wait_for(lambda: not any(os.path.exists(f"/proc/{p}") for p in both))
+    print("python and lean: definitions, askai-cage's command line, results, refusals, a "
+          "cancelled call, four at a time, report, off: PASS" +
+          (", real cage: PASS" if real else " (real cage skipped)"))
+
+
 def check_turns(binary, up):
     """With --upstream-tools, an ask call lends the upstream the tools that
     its client's role lets the upstream call, never itself, and notes and
@@ -18733,7 +19162,8 @@ def check_plugin(binary, up, plugin):
                  "test_fetch", "test_config", "test_records"], tools
             assert ai.listed("built-in tools for clients:") == [
                 "ask_ai      on", "man         on", "git         off (--git PATH)",
-                "code        off (--code REPO=FILE)", "notes       off (--notes DIR)",
+                "code        off (--code REPO=FILE)", "python      off (--python PROGRAM)",
+                "lean        off (--lean PROGRAM)", "notes       off (--notes DIR)",
                 "findings    off (--notes DIR)"] + [
                 f"{name:<10}  off (--client-jobs)"
                 for name in ("background", "jobs", "wait", "timer")] + [
@@ -23924,6 +24354,7 @@ def main():
                       check_memory, check_lookups, check_jobs, check_streaming,
                       check_scheduler, check_breaker, check_slots, check_progress,
                       check_man, check_git, check_git_scope, check_git_read, check_code,
+                      check_script,
                       check_turns,
                       check_findings, check_findings_expand, check_findings_cases,
                       check_notes, check_shared_notes,

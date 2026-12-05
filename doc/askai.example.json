@@ -106,6 +106,13 @@
       ],
       "unconfined": false
     },
+    "python": {
+      "program": "/usr/bin/python3"
+    },
+    "lean": {
+      "program": "/opt/lean/bin/lean",
+      "path": "/srv/lean/proj/.lake/build/lib/lean:/srv/lean/proj/.lake/packages/mathlib/.lake/build/lib/lean"
+    },
     "notes": {
       "directory": "/var/lib/askai/notes.git"
     },

@@ -13,7 +13,10 @@ tool `notes` provides notebooks to clients too. With `--client-jobs`, clients
 get the tools `background`, `jobs`, `wait` and `timer`, with which a client
 runs its calls as jobs while it does other work (below). With `--pipeline`,
 the tool `pipeline` runs calls of the tools of plugins together, joined by
-pipes of records, as a shell runs a pipeline (below). A plugin that the
+pipes of records, as a shell runs a pipeline (below). With `--python` and
+`--lean`, the tools `python` and `lean` run a Python program and check a
+Lean 4 file that the caller wrote, in a cage without files and network
+(below). A plugin that the
 configuration file lists adds tools of its own. The member `tools` of the file
 can contain the objects of the built-in tools with their options, and can deny
 tools to clients or to the other model (below).
@@ -39,13 +42,18 @@ direction for shared notes, stable members, and multiple execution routes.
   and the tool `code` (optional). `askai-code` also needs a C++ compiler,
   the C++ headers of clang and LLVM of the same version, and the LLVM
   library (on Debian, `libclang-N-dev` and `llvm-N-dev`)
+- a kernel with Landlock and seccomp, and for `lean` with user namespaces
+  for users without privileges, for the tools `python` and `lean`
+  (optional), and at run time a Python 3 interpreter for `python` and a
+  Lean 4 toolchain for `lean`
 
 ## Build
 
 ```sh
-make            # builds askai, askai-cli, askai's plugins and askai-code
+make            # builds askai, askai-cli, askai's plugins and helpers
 make askai-cli  # only the client
 make askai-code # only the helper of the tool code
+make askai-cage # only the helper of the tools python and lean
 make check      # end-to-end tests, the dstr trials and check-load
 make check-cli # only the terminal client's checks
 make check-dstr # only the dstr trials
@@ -1116,12 +1124,146 @@ as not parsed if it takes too long again.
 The result is at most 4 MiB, and `offset` continues past the end of one
 result.
 
+## Running Python programs and checking Lean files
+
+With `--python PROGRAM`, `askai` also offers the tool `python`, and with
+`--lean PROGRAM` the tool `lean`. The only argument of both is `code`, a
+text of at most 1 MiB. `python` runs the text as a program in the Python 3
+interpreter `PROGRAM`, such as `/usr/bin/python3`, and returns what the
+program writes to its standard output and standard error. `lean` gives
+the text as a file to `PROGRAM`, the program `lean` of a Lean 4 toolchain,
+and returns the messages of Lean: the errors, the warnings and the output
+of commands such as `#eval`. A model uses `python` to compute and to test a
+claim, and `lean` to have a definition, a statement or a proof checked.
+
+A text that a model wrote can do anything that its interpreter can do. Lean
+runs the programs of a file while it checks the file. So `askai` runs each
+call in a new process of `askai-cage`, the helper program that `make` builds
+next to `askai`. `askai-cage` starts a process that confines itself and then
+executes the interpreter:
+
+- It refuses to run as root. It sets no_new_privs, the lowest priority and
+  the limits of the table below, and it makes its process the first that
+  the kernel ends when the machine runs out of memory.
+- `askai-cage` itself stays as the parent of the interpreter and waits for
+  it. It starts no interpreter unless `askai` is its own parent. When the
+  thread of `askai` that started it ends, the kernel signals `askai-cage`,
+  which then kills the interpreter, so no call runs on after `askai`. One
+  case remains. If `SIGKILL` ends `askai-cage` itself, the kernel still
+  kills the interpreter, unless the interpreter has executed a file from a
+  second thread or a file with file capabilities. Python has no second
+  thread in the cage, and a Lean text would need machine code of its own
+  to do that. Such a process stays in the cage, with its limits.
+- With Landlock, the interpreter can read and execute only `/usr`,
+  `PREFIX` for a `PROGRAM` of the form `PREFIX/bin/NAME` (for
+  `/opt/lean/bin/lean`: `/opt/lean`) and the directories of `--lean-path`.
+  It can also read `/dev/urandom` and `/dev/null`.
+- With seccomp, the interpreter can make about 100 system calls, and
+  every other call fails as on a kernel without the call. (On x86_64 the
+  kernel exempts two calls of its own program probes from every filter.
+  They fail by themselves.) It can open a
+  file only to read it, and it cannot create, change, lock or watch a
+  file. It has no sockets. It cannot start a process, signal or change
+  another process, share memory with one, or ask the kernel about one by
+  its number. It can read its own limits and set none. It can execute another program of the directories that it
+  reads. That program replaces the interpreter and stays confined.
+  `python` cannot start a thread. `lean` has at most 32 threads at a
+  time, because Lean needs threads: `askai-cage` enters a new user
+  namespace for `lean`, in which the kernel counts the threads of the
+  process apart from the other processes of the user. The threads share
+  the descriptors of the process.
+- The environment is `LANG=C.UTF-8` and `HOME=/nonexistent`, for `python`
+  also `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1` and
+  `MKL_NUM_THREADS=1`, and for `lean` with `--lean-path` also `LEAN_PATH`.
+  The directory of the process is `/`, and its only descriptors are the
+  standard input, output and error. The standard input is the text of the
+  call, a file in memory that `askai` seals: the interpreter cannot write
+  it or change its size.
+
+The cage does not hide the names, sizes and times of the files of the
+machine: an interpreter can test whether a path exists, as `askai-code`
+can. It cannot read the content of a file outside the directories above,
+or list a directory outside them. Two things remain that no limit of the
+cage counts. The kernel uses memory of its own for a process, for example
+for its cache of the names that the process looks up, and only a memory
+control group would count that memory. And a name that the interpreter
+looks up can make the system mount a file system that is set up to be
+mounted at its first use.
+
+| | `python` | `lean` |
+| --- | --- | --- |
+| command | `PROGRAM -IBu -` | `PROGRAM --stdin -j4 --tstack=262144` |
+| deadline | 2 minutes | 5 minutes |
+| processor time | 60 s | 1200 s, on 4 threads |
+| memory | 4 GiB | 16 GiB |
+| stack of the first thread | 64 MiB | 64 MiB |
+| threads | 1 | 32 |
+| open descriptors | 64 | 64 |
+| output | 256 KiB | 256 KiB |
+
+The limit of the memory is a limit of the address space, which counts
+every mapping. No other limit of a process counts memory that a program
+writes and then makes read-only. Lean maps its compiled modules, which for
+Mathlib are almost 8 GiB, and reserves a stack for each of its threads.
+`askai` starts Lean with thread stacks of 256 MiB in place of the default
+of 1 GiB. Mathlib and six threads then use about 11 GiB of the 16 GiB, and
+about 5 GiB remain for the work of Lean. The interpreter cannot lock memory, map
+huge pages, or share anonymous memory, which the limit would not count.
+Four calls of `lean` at their limits are 64 GiB. On a machine with less
+memory, the kernel then ends a caged interpreter before any other process.
+
+At its limit of processor time the kernel ends the interpreter, and at
+the deadline and past the output limit `askai` kills it. A program that
+asks for more memory than its limit gets an error from its interpreter. A
+note in brackets after the output then says what happened, as in
+`[python used more than 60 s of processor time, and was stopped.]`. The
+note of an interpreter that exits with another status than 0 is
+`[lean exited with status 1.]`. The call fails in these cases. Lean exits
+with status 1 if the file has an error. A call without output succeeds with
+`[No output.]` for `python` and `[No errors.]` for `lean`. Each call starts
+a new interpreter, so nothing remains from an earlier call, and a Lean file
+contains or imports everything that it uses. At most 4 interpreters run at
+a time, of both tools together. A fifth call fails at once and asks the
+caller to try again.
+
+`--lean-path PATH` gives Lean the directories of compiled modules that a
+file may import, with `:` between them, as the environment variable
+`LEAN_PATH` of Lean does. For a project of Lake that is built, they are the
+directories that `lake env printenv LEAN_PATH` prints in the directory of
+the project. With the directories of a project that depends on Mathlib, a
+file can begin with `import Mathlib`. A call that imports all of Mathlib
+takes about two seconds on a fast machine once the files are in the page
+cache.
+
+`askai` exits with status 2 if `PROGRAM` is not an absolute path of the form
+`PREFIX/bin/NAME`, or if `PREFIX` or a directory of `--lean-path` is the
+root directory, contains the home directory of `askai`'s user, or is
+`/proc`, `/sys`, `/dev`, `/run` or in one of them: the interpreter could
+then read the files of that user, or the command lines and the
+environments of the user's processes. `askai` resolves the symbolic links
+of these directories once, at startup, checks the resolved paths, and
+passes to `askai-cage` those that exist then. `askai-cage` refuses a path
+with a symbolic link, so a link that someone makes later allows nothing.
+The startup report lists what each interpreter can read, under `python can
+read:` and `lean can read:`. `askai` checks no other directory, so `PREFIX`
+and the directories of `--lean-path` must contain nothing that a model
+should not read.
+
+At startup `askai` also runs `askai-cage --check` and each interpreter once
+in the cage. A tool is off, and the startup report states the reason, if
+`askai-cage` is not next to `askai`, if `askai` runs as root, if the kernel
+has no Landlock or `askai-cage` has no seccomp filter for the architecture,
+if the kernel refuses `lean` a user namespace, or if the interpreter does
+not run in the cage. A role whose tools a configuration file lists gets a
+tool only if the list names it.
+[`doc/configuration.md`](doc/configuration.md#python) describes the options.
+
 ## Lending tools to the upstream
 
 With `--upstream-tools`, an `ask_ai` call offers the other model tools of its
 own, in any of the APIs (`llama-server`'s chat template must take tools, as
-with `--jinja`): those of `man`, `git` and `code` that the caller's role lets
-the upstream call (`ask_ai` itself is never offered), `notes` with `--notes`,
+with `--jinja`): those of `man`, `git`, `code`, `python` and `lean` that the
+caller's role lets the upstream call (`ask_ai` itself is never offered), `notes` with `--notes`,
 and with any of those `compact`, `jobs`, `wait` and `timer`, `findings` too
 with `--notes`, and `background` beside a tool that can run in the
 background. A plugin's tool
@@ -1709,7 +1851,15 @@ refused uids. With `--git`, whoever may call the tool may read the repositories
 listed, and with `--upstream-tools`, so may the model that answers them. With
 `--code`, whoever may call the tool can read the committed C code of the
 listed repositories through clang. `askai-code` runs under Landlock and
-seccomp unless `--code-unconfined` is set (see Asking clang about C code). An
+seccomp unless `--code-unconfined` is set (see Asking clang about C code).
+With `--python` or `--lean`, whoever may call the tool runs a program of
+their own on the machine, and with `--upstream-tools`, so does the model
+that answers them. The program runs in the cage of `askai-cage`: it reads
+`/usr`, the installation of its interpreter and the directories of
+`--lean-path`, and the content of no other file. The names, sizes and
+times of other files stay visible to it. It can use processor time and
+memory up to its limits (see Running Python programs and checking Lean
+files). An
 session's notes are readable by everyone allowed to call `notes`, including
 anonymous clients if the policy grants it. Each member writes only its own
 notebook, and a client without a member name writes none. Every member of
@@ -1879,12 +2029,13 @@ Four more members define who may connect, and what each client may do:
   example, a client of the role `user` cannot call `man`, but the upstream
   can call it for the client. Without `upstream`, the upstream may call the
   tools that the role's `tools` lists. `upstream` can name `man`, `git`, `code`,
-  `notes` and the plugin tools that may be lent. Without `--upstream-tools`,
+  `python`, `lean`, `notes` and the plugin tools that may be lent. Without `--upstream-tools`,
   `upstream` must be empty or left out. The turns also get `notes` whenever
   `--notes` is given, `compact`, `jobs`, `wait` and `timer` whenever they get
   any tool, `findings` too with `--notes`, and `background` beside a tool
   that can run in the
-  background (`man`, `git`, `code`, or a plugin tool that allows it). `upstream`
+  background (`man`, `git`, `code`, `python`, `lean`, or a plugin tool that
+  allows it). `upstream`
   cannot name `compact`, `findings`, `background`, `jobs`, `wait` or
   `timer`, and `tools` cannot name `compact`. With `--notes`, `tools` can
   name `findings`, which lets clients list, show and expand findings. With
@@ -1949,7 +2100,8 @@ no tool on:
   allows all.
 
 As an object, `tools` can also contain the objects `man`, `git`, `code`,
-`notes` and `jobs` with the options of the built-in tools, which turn these
+`python`, `lean`, `notes`, `jobs` and `pipeline` with the options of the
+built-in tools, which turn these
 tools on as the options on the command line do. These objects are members of
 `tools` itself, not of `client` or `upstream`. An object without `allow`,
 `deny`, `client` and `upstream` allows all tools.
@@ -3470,6 +3622,23 @@ Built-in tools ("tools", each in the member in parentheses):
       --code-unconfined     run askai-code without Landlock and
                             seccomp, which the tool code needs
                             otherwise (tools.code.unconfined)
+      --python PROGRAM      also offer the tool python, which runs a
+                            program that the caller wrote in the
+                            Python 3 interpreter PROGRAM, an absolute
+                            path; askai runs askai-cage for each call,
+                            in which the program reads only /usr and
+                            the directory above the directory of
+                            PROGRAM, writes no file and uses no
+                            network (tools.python.program)
+      --lean PROGRAM        also offer the tool lean, which checks a
+                            Lean 4 file that the caller wrote with the
+                            program lean of a toolchain, PROGRAM, an
+                            absolute path, in askai-cage as for
+                            --python (tools.lean.program)
+      --lean-path PATH      directories of compiled Lean modules that
+                            a file of the tool lean may import, such
+                            as those of Mathlib, with ':' between
+                            them, as in LEAN_PATH (tools.lean.path)
       --notes PATH          shared session's git repository, created
                             bare if absent, with the session record and
                             the member record of --agent.  Each agent

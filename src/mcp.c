@@ -115,6 +115,7 @@
 #include "registry.h"
 #include "roster.h"
 #include "schema.h"
+#include "script.h"
 #include "seen.h"
 #include "shelf.h"
 #include "stream.h"
@@ -239,6 +240,8 @@ enum mcp_kind : uint32_t {
 	KIND_TASK,
 	KIND_GIT,
 	KIND_CODE,
+	KIND_PYTHON,
+	KIND_LEAN,
 	KIND_NOTES,
 	KIND_COMPACT,
 	KIND_FINDINGS,
@@ -400,6 +403,8 @@ struct mcp_static {
 	                                             nullptr without --notes */
 	struct notes_tool         notes_tool;   /**< the notes tool's service */
 	struct code               code;         /**< the code tool's service */
+	struct script             script;       /**< the service of the tools
+	                                             python and lean */
 	struct journal           *journal;      /**< reasoning and recovery state */
 	struct ledger            *ledger;       /**< the tasks' */
 	struct roster            *roster;       /**< the tool calls that run and
@@ -8455,6 +8460,11 @@ static struct mcp_row const mcp_rows[KINDS] = {
 	                      .option = "--git PATH" },
 	[KIND_CODE]       = { .plugin = &code_plugin, N("code"), .metric = LENT_CODE,
 	                      .option = "--code REPO=FILE" },
+	[KIND_PYTHON]     = { .plugin = &script_python_plugin, N("python"),
+	                      .metric = LENT_PYTHON, .sized = "code",
+	                      .option = "--python PROGRAM" },
+	[KIND_LEAN]       = { .plugin = &script_lean_plugin, N("lean"), .metric = LENT_LEAN,
+	                      .sized = "code", .option = "--lean PROGRAM" },
 	[KIND_NOTES]      = { .plugin = &notes_tool_plugin,
 	                      .upstream = notes_tool_upstream_definition,
 	                      N("notes"), LEND_ALWAYS, LENT_NOTES, TRACE_ACTION,
@@ -8614,6 +8624,8 @@ mcp_offered_clients (struct config const *cfg)
 	       (flag_any(cfg->flags, CFG_TEST_TASK) ? 1u << KIND_TASK : 0) |
 	       (cfg->n_gits ? 1u << KIND_GIT : 0) | (cfg->notes ? KINDS_NOTES : 0) |
 	       (flag_any(cfg->flags, CFG_CODE) ? 1u << KIND_CODE : 0) |
+	       (cfg->scripts[SCRIPT_PYTHON].reads ? 1u << KIND_PYTHON : 0) |
+	       (cfg->scripts[SCRIPT_LEAN].reads ? 1u << KIND_LEAN : 0) |
 	       (flag_any(cfg->flags, CFG_CLIENT_JOBS) ? KINDS_AGENDA : 0) |
 	       (flag_any(cfg->flags, CFG_PIPELINE) ? 1u << KIND_PIPELINE : 0);
 }
@@ -8664,6 +8676,24 @@ mcp_allowed (struct registry const *reg,
 	return id == reg->n_granted || cfg->tools_clients >> id & 1;
 }
 
+/** Returns the text that the startup report shows for the tool of the
+ *  kind @p k, which is off in @p cfg: the option that turns the tool on.
+ *  If that option is set and the tool is off anyway, the text is the
+ *  reason that code_check() or script_check() stored. Returns nullptr for
+ *  a kind without such an option.
+ */
+static char const *
+mcp_off_why (struct config const *cfg,
+             enum mcp_kind        k)
+{
+	char const *const check[KINDS] = {
+		[KIND_CODE]   = cfg->n_codes ? cfg->code_check : nullptr,
+		[KIND_PYTHON] = cfg->scripts[SCRIPT_PYTHON].check,
+		[KIND_LEAN]   = cfg->scripts[SCRIPT_LEAN].check,
+	};
+	return check[k] ? check[k] : mcp_rows[k].option;
+}
+
 /** Logs askai's own tools for the clients of @p cfg, each on or off, with
  *  the option that turns an off tool on, or "tools" if the member tools of
  *  the configuration file denies it. A tool without such an option, such
@@ -8683,13 +8713,12 @@ mcp_report_own (struct registry const *reg,
 	}
 	LOG_ALL(LOG_INFO, "built-in tools for clients:");
 	for (enum mcp_kind k = 0; k < KIND_NONE; ++k) {
-		char const *option = mcp_rows[k].option;
 		if (on >> k & 1)
 			LOG_ALL(LOG_INFO, "  %-*s  %s", width, names[k].data,
 			        mcp_allowed(reg, cfg, names[k]) ? "on" : "off (tools)");
-		else if (option)
+		else if (mcp_rows[k].option)
 			LOG_ALL(LOG_INFO, "  %-*s  off (%s)", width, names[k].data,
-			        k == KIND_CODE && cfg->n_codes ? cfg->code_check : option);
+			        mcp_off_why(cfg, k));
 	}
 }
 
@@ -8739,6 +8768,7 @@ mcp_report (struct registry const *reg,
 		mcp_report_gits(cfg);
 	if (flag_any(cfg->flags, CFG_CODE))
 		code_report(cfg);
+	script_report(cfg);
 	uint32_t loaded = 0;
 	for (uint32_t i = 0; i < reg->n_plugins; ++i) {
 		struct plugin_loaded const *p = reg->plugins[i].loaded;
@@ -8786,6 +8816,8 @@ mcp_static_plugin (struct mcp_static   *st,
 		{ &manual_plugin, { manual, manual_loop_create, manual_loop_destroy } },
 		{ &git_plugin, { .service = git } },
 		{ &code_plugin, { &st->code, code_loop_create, code_loop_destroy } },
+		{ &script_python_plugin, { .service = &st->script } },
+		{ &script_lean_plugin, { .service = &st->script } },
 		{ &notes_tool_plugin,
 		  { &st->notes_tool, notes_tool_loop_create, notes_tool_loop_destroy } },
 		{ &findings_plugin, { .service = st->members } },
@@ -8896,6 +8928,7 @@ mcp_static_create (struct config const    *cfg,
 		free(st);
 		return nullptr;
 	}
+	script_init(&st->script, cfg);
 	uint64_t const url = util_hash(st->seed, ep->url, strlen(ep->url));
 	st->endpoint = ep->model ? util_hash(url, ep->model, strlen(ep->model)) : url;
 	for (uint64_t i = 0; i < reg->n_plugins; ++i)

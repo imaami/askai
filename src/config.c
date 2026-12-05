@@ -496,6 +496,29 @@ enum config_arg : uint8_t {
           "seccomp, which the tool code needs" NL                                                       \
           "otherwise (tools.code.unconfined)",                                                          \
           CFG_UNCONFINED)                                                                               \
+        X(text,    PYTHON,           "python",           ,    TOOLS("python.program"), ONE, "PROGRAM",  \
+          "also offer the tool python, which runs a" NL                                                 \
+          "program that the caller wrote in the" NL                                                     \
+          "Python 3 interpreter PROGRAM, an absolute" NL                                                \
+          "path; askai runs askai-cage for each call," NL                                               \
+          "in which the program reads only /usr and" NL                                                 \
+          "the directory above the directory of" NL                                                     \
+          "PROGRAM, writes no file and uses no" NL                                                      \
+          "network (tools.python.program)",                                                             \
+          scripts[SCRIPT_PYTHON].program)                                                               \
+        X(text,    LEAN,             "lean",             ,    TOOLS("lean.program"), ONE, "PROGRAM",    \
+          "also offer the tool lean, which checks a" NL                                                 \
+          "Lean 4 file that the caller wrote with the" NL                                               \
+          "program lean of a toolchain, PROGRAM, an" NL                                                 \
+          "absolute path, in askai-cage as for" NL                                                      \
+          "--python (tools.lean.program)",                                                              \
+          scripts[SCRIPT_LEAN].program)                                                                 \
+        X(text,    LEAN_PATH,        "lean-path",        ,    TOOLS("lean.path"), ONE, "PATH",          \
+          "directories of compiled Lean modules that" NL                                                \
+          "a file of the tool lean may import, such" NL                                                 \
+          "as those of Mathlib, with ':' between" NL                                                    \
+          "them, as in LEAN_PATH (tools.lean.path)",                                                    \
+          lean_path)                                                                                    \
         X(text,    NOTES,            "notes",            ,    TOOLS("notes.directory"), ONE, "PATH",    \
           "shared session's git repository, created" NL                                                 \
           "bare if absent, with the session record and" NL                                              \
@@ -1715,6 +1738,44 @@ config_check_codes (struct config *cfg)
 	return cfg->n_codes && code_check(cfg) ? config_oom(cfg) : 0;
 }
 
+/* Check the values of --python and --lean: each is an absolute path of
+ * the form PREFIX/bin/NAME. Check that --lean-path is set only with
+ * --lean. Then check the directories that the interpreters may read, and
+ * the tools (script_check()). A tool whose check fails is off, and the
+ * member check of its struct script_config contains the reason.
+ */
+static int
+config_check_scripts (struct config *cfg)
+{
+	static char const *const options[SCRIPT_TOOLS] = {
+		[SCRIPT_PYTHON] = "--python", [SCRIPT_LEAN] = "--lean",
+	};
+	for (enum script_tool t = 0; t < SCRIPT_TOOLS; ++t) {
+		char const *program = cfg->scripts[t].program;
+		if (!program)
+			continue;
+		/* PREFIX/bin/NAME: the interpreter reads PREFIX in the cage, so
+		 * a program in another kind of directory, such as /tmp/x/python3,
+		 * would let it read a directory that is not an installation. */
+		struct cstr_view const above = script_prefix(program);
+		char const *name = program + above.len;
+		if (*program != '/' || !above.len || strncmp(name, "/bin/", 5) || !name[5] ||
+		    strchr(name + 5, '/'))
+			return config_complain(cfg, nullptr, "%s: PROGRAM must be an absolute "
+			                       "path of the form PREFIX/bin/NAME, such as "
+			                       "/usr/bin/python3: %s", options[t], program);
+	}
+	if (cfg->lean_path && !cfg->scripts[SCRIPT_LEAN].program)
+		return config_complain(cfg, nullptr, "--lean-path needs --lean");
+	char *why = nullptr;
+	int const e = script_check(cfg, &why);
+	if (e != EINVAL)
+		return e ? config_oom(cfg) : 0;
+	int const status = config_complain(cfg, nullptr, "%s", why);
+	free(why);
+	return status;
+}
+
 /* An empty --auth-command or --auth-file is none. The other options of the
  * token need --auth-command, which the ChatGPT sign-in does not use.
  */
@@ -2556,7 +2617,8 @@ static int
 config_finish (struct config *cfg)
 {
 	static int (*const steps[]) (struct config *cfg) = {
-		config_fit_limits, config_check_gits, config_check_codes, config_api,
+		config_fit_limits, config_check_gits, config_check_codes, config_check_scripts,
+		config_api,
 		config_check_upstream, config_check_notes, config_session, config_upstream,
 		config_listens, config_registry, config_allow, config_description, config_policy,
 	};
@@ -2798,6 +2860,11 @@ config_fini (struct config *cfg)
 	free(cfg->code_helper);
 	free(cfg->code_cache);
 	free(cfg->code_check);
+	free(cfg->cage_helper);
+	free(cfg->cage_check);
+	free(cfg->cage_parent);
+	for (enum script_tool t = 0; t < SCRIPT_TOOLS; ++t)
+		script_config_fini(&cfg->scripts[t]);
 	free(cfg->transcripts_owned);
 	free(cfg->headers);
 	*cfg = (struct config){};

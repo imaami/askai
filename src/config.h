@@ -18,6 +18,7 @@
 #include "httpd.h"
 #include "mcp.h"
 #include "registry.h"
+#include "script.h"
 
 struct policy;
 struct ssl_ctx_st;
@@ -120,6 +121,8 @@ struct config {
 	                                         to its repository in code_repos */
 	char const          **code_repos;   /**< for each of codes, its
 	                                         repository's path in gits */
+	struct script_config  scripts[SCRIPT_TOOLS]; /**< the tools python and
+	                                         lean (src/script.h) */
 	char                 *url;          /**< ep.url, when askai makes it:
 	                                         Gemini's */
 	char                 *auth;         /**< the API key's header line */
@@ -129,6 +132,11 @@ struct config {
 	char                 *code_helper;  /**< the path of askai-code */
 	char                 *code_cache;   /**< the code tool's cache */
 	char                 *code_check;   /**< see code_check() */
+	char                 *cage_helper;  /**< the path of askai-cage */
+	char                 *cage_check;   /**< see script_check() */
+	char                 *cage_parent;  /**< the word parent=PID of
+	                                         askai-cage, with the PID of
+	                                         askai */
 	char                 *transcripts_owned; /**< transcripts, when derived */
 	struct config const  *running;      /**< on a reload, the configuration
 	                                         askai runs with, whose tools the
@@ -140,6 +148,9 @@ struct config {
 	char const           *tls_key;      /**< its key's */
 	char const           *notes;        /**< the notes repository's path
 	                                         (src/notes.h), or nullptr */
+	char const           *lean_path;    /**< the directories of compiled
+	                                         modules of the lean tool, with
+	                                         ':' between them, or nullptr */
 	char const           *agent;        /**< the name of the agent of askai
 	                                         in the session of notes
 	                                         (src/member.h), or nullptr */

@@ -53,6 +53,7 @@ override SRC_askai := \
   registry.c          \
   roster.c            \
   schema.c            \
+  script.c            \
   seen.c              \
   store.c             \
   task.c              \

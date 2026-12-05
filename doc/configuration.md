@@ -36,8 +36,9 @@ The object of the file can have these members:
   is a member of one of the four objects.
   Section [Members](#members) lists the options of each object, and
   `askai --help` lists them in a section for each object.
-- `tools` can contain the objects `man`, `git`, `code`, `notes` and `jobs` of
-  the built-in tools, whose members are the seven options of these tools
+- `tools` can contain the objects `man`, `git`, `code`, `python`, `lean`,
+  `notes`, `jobs` and `pipeline` of the built-in tools, whose members are the
+  eleven options of these tools
   (section [Built-in tools, in `tools`](#built-in-tools-in-tools)).
   `tools.git.timeout` is the member `timeout` of the object `git` in
   `tools`, and `"timeout": 60` there is `--git-timeout 60` on the command
@@ -193,6 +194,8 @@ The first set is the tools of the clients. A client lists them with
 | `man` | with `"enabled": true` in `tools.man` |
 | `git` | with `repositories` in `tools.git` |
 | `code` | with `compile-commands` in `tools.code`, when `askai-code` runs |
+| `python` | with `program` in `tools.python`, when the interpreter runs in the cage of `askai-cage` |
+| `lean` | with `program` in `tools.lean`, when `lean` runs in the cage of `askai-cage` |
 | `notes` | with `directory` in `tools.notes` |
 | `findings`, to list, show and expand only | with `directory` in `tools.notes` |
 | `test_task` | with `"test-task": true` in `testing` |
@@ -203,7 +206,8 @@ The second set is the tools of the upstream model. `askai` offers them
 only with `"upstream-tools": true`, and only in the turns of an `ask_ai`
 call (section [Tools for the upstream model, in
 `upstream`](#tools-for-the-upstream-model-in-upstream)).
-They are `man`, `git`, `code`, `notes`, `pipeline` and the plugin tools whose
+They are `man`, `git`, `code`, `python`, `lean`, `notes`, `pipeline` and the
+plugin tools whose
 kind has the flag `TOOL_LENT` (`src/tool.h`), and `compact`, `findings` (with
 `notes`),
 `background`, `jobs`, `wait` and `timer`. `compact` never appears in
@@ -276,7 +280,8 @@ are true:
 
 1. `upstream-tools` is `true`.
 2. The turns get at least one other tool that `tools` allows the upstream:
-   `man`, `git`, `code` or a plugin tool that the role of the client allows the
+   `man`, `git`, `code`, `python`, `lean` or a plugin tool that the role of the
+   client allows the
    upstream to call, or `notes`, which the turns get in every call when
    `notes` is set.
 3. The member `tools` allows `compact` to the upstream. Without `tools`,
@@ -492,15 +497,18 @@ With `upstream-tools`, the member has these meanings:
 
 - If a role has no `upstream`, the upstream may call the tools in the
   `tools` of the role that `askai` can offer to the upstream: `man`, `git`,
-  `code`, `notes` and the plugin tools whose kind has the flag `TOOL_LENT`.
+  `code`, `python`, `lean`, `notes` and the plugin tools whose kind has the
+  flag `TOOL_LENT`.
   `askai` never offers `ask_ai` and `test_task` to the upstream.
-- If `upstream` is `[]`, the upstream may call none of `man`, `git`, `code`
+- If `upstream` is `[]`, the upstream may call none of `man`, `git`, `code`,
+  `python`, `lean`
   and the plugin tools. With `notes`, the turns still get `notes`, `compact`,
   `findings`, `jobs`, `wait` and `timer`. Without `notes`, the turns get no
   tool, and an `ask_ai` call is one upstream request, as without
   `upstream-tools`.
 - If `upstream` lists tools, the upstream may call these tools. Each name
-  must be `man`, `git`, `code`, `notes` or a plugin tool whose kind has the flag
+  must be `man`, `git`, `code`, `python`, `lean`, `notes` or a plugin tool
+  whose kind has the flag
   `TOOL_LENT`, and `askai` must offer the tool in this run. For example,
   `"upstream": ["man"]` needs `"enabled": true` in `tools.man`. The list
   may name tools that the `tools` of the role does not list. The clients
@@ -513,7 +521,8 @@ In each case with `upstream-tools`, the turns also get these tools:
 - `compact`, `jobs`, `wait` and `timer` when the turns get any tool, and
   `findings` too when `notes` is set;
 - `background` when the turns get a tool that can run in the background:
-  `man`, `git`, `code`, or a plugin tool whose kind has the flag `TOOL_DETACH`
+  `man`, `git`, `code`, `python`, `lean`, or a plugin tool whose kind has the
+  flag `TOOL_DETACH`
   (`src/tool.h`). The `tool` argument of `background` lists these tools,
   and a call that names another tool is refused with the tools that the
   turns of the client can run in the background.
@@ -975,7 +984,8 @@ last, and the context is not full, `askai` waits while a job of
 such an event has not been reported to the model yet, `askai` sends the next
 request at once. `askai` uses no upstream slot while it waits.
 
-Besides `man`, `git`, `code` and the tools of plugins, the turns can get these
+Besides `man`, `git`, `code`, `python`, `lean` and the tools of plugins, the
+turns can get these
 tools:
 
 | Tool | What it does | When the turns get it |
@@ -1450,7 +1460,8 @@ The value has one of these forms:
 | `{}` | all |
 
 An object of these forms can also contain the objects `man`, `git`,
-`code`, `notes` and `jobs` of the built-in tools. The forms `true`, `false` and
+`code`, `python`, `lean`, `notes`, `jobs` and `pipeline` of the built-in
+tools. The forms `true`, `false` and
 a list cannot contain them. An object without `allow`, `deny`, `client` and
 `upstream` allows all tools, as `{}` does, also when it contains objects
 of the built-in tools.
@@ -1474,7 +1485,8 @@ gets every tool but `godbolt_compile`:
 ```
 
 A name in a list must be a tool that `askai` offers in this run, other
-than the ask tool: `man`, `git`, `code`, `notes`, `test_task`, `background`,
+than the ask tool: `man`, `git`, `code`, `python`, `lean`, `notes`,
+`test_task`, `background`,
 `jobs`, `wait`, `timer`, `compact`, `findings`, `pipeline` or a tool of a
 plugin, each only when `askai` offers it. `compact` exists with
 `upstream-tools`, `findings` with `upstream-tools` and `notes`,
@@ -1489,7 +1501,7 @@ begins with the path of the file and `tools:`, or `tools: client:` or
 | `tools: ask_ai is the ask tool, which is always on` | the name of the ask tool |
 | `tools: not a list of tools` | `allow` or `deny` is not an array |
 | `tools: not true, false, a list or an object` | a value of another type |
-| `tools: unknown member x` | a member other than `allow`, `deny`, `client`, `upstream`, `man`, `git`, `code`, `notes` and `jobs` |
+| `tools: unknown member x` | a member other than `allow`, `deny`, `client`, `upstream`, `man`, `git`, `code`, `python`, `lean`, `notes`, `jobs` and `pipeline` |
 | `tools: client: unknown member man` | a member of `client` or `upstream` other than `allow` and `deny`, also an object of a built-in tool |
 | `tools: allow and deny together` | an object with both |
 | `tools: allow and deny go into client and upstream` | `allow` or `deny` beside `client` or `upstream` |
@@ -1534,9 +1546,9 @@ checks the names of `tools` against the tools of the running `askai`.
 
 ### Built-in tools, in `tools`
 
-These options are members of the objects `man`, `git`, `code`, `notes` and
-`jobs` of the built-in tools in the member `tools`, with the names in this
-table:
+These options are members of the objects `man`, `git`, `code`, `python`,
+`lean`, `notes`, `jobs` and `pipeline` of the built-in tools in the member
+`tools`, with the names in this table:
 
 | Option | Member of the file |
 | ------ | ------------------ |
@@ -1545,6 +1557,9 @@ table:
 | `--git-timeout SECONDS` | `tools.git.timeout` |
 | `--code REPO=FILE` | `tools.code.compile-commands` |
 | `--code-unconfined` | `tools.code.unconfined` |
+| `--python PROGRAM` | `tools.python.program` |
+| `--lean PROGRAM` | `tools.lean.program` |
+| `--lean-path PATH` | `tools.lean.path` |
 | `--notes DIR` | `tools.notes.directory` |
 | `--client-jobs` | `tools.jobs.clients` |
 | `--pipeline` | `tools.pipeline.enabled` |
@@ -1737,6 +1752,124 @@ user's processes, and committed code can make clang create empty files,
 such as the temporary files of modules in `/tmp`. Use it only for
 repositories whose code you trust.
 
+#### `python`
+
+The member of the file is `tools.python.program`. The value is the absolute
+path of a Python 3 interpreter, of the form `PREFIX/bin/NAME`, such as
+`/usr/bin/python3`. The default is none, and `askai` offers no tool
+`python`.
+
+With `python`, `askai` offers the tool `python`, which runs a program that
+the caller wrote in the interpreter. For each call `askai` starts
+`askai-cage`, the helper program in the directory of the executable of
+`askai`. `askai-cage` starts a process that confines itself and then
+executes the interpreter, and waits for that process. Section
+[Running Python programs and checking Lean
+files](../README.md#running-python-programs-and-checking-lean-files) of
+`README.md` describes the tool, the cage and the limits of a call.
+
+In the cage, the interpreter can read `/usr` and `PREFIX`, the directory
+above the directory `bin` of the value: `/opt/python` for
+`/opt/python/bin/python3`. An interpreter that reads its modules from
+another place, as the interpreter of a virtual environment does through a
+symbolic link, does not find them. `askai` resolves the symbolic links of
+`PREFIX` once, at startup, checks the resolved path, and passes that path to
+`askai-cage`, which refuses a path with a symbolic link. `askai` stops with
+exit status 2 for a value of another form, and for a `PREFIX` that would
+let the program read the files of `askai`'s user or the state of the
+running system:
+
+| Message | Cause |
+| ------- | ----- |
+| `--python: PROGRAM must be an absolute path of the form PREFIX/bin/NAME, such as /usr/bin/python3: python3` | the value is not an absolute path; or the file is not in a directory `bin`; or `bin` is in the root directory, as in `/bin/python3` |
+| `--python: the directory above the directory of PROGRAM contains the home directory: /home/me/bin/python3` | `PREFIX`, with its symbolic links resolved, is the home directory of `askai`'s user or a directory above it |
+| `--python: the directory above the directory of PROGRAM is the root directory: /a/bin/python3` | `PREFIX` is a symbolic link to the root directory |
+| `--python: the directory above the directory of PROGRAM is /proc, /sys, /dev or /run, or in one of them: /run/py/bin/python3` | `PREFIX`, with its symbolic links resolved, is one of these directories or a path in one: a program that reads `/proc` can read the command lines and the environments of the user's processes |
+| `--python: the home directory of askai's user cannot be determined:` and the error | `askai` cannot read the entry of its user in the password file, or cannot resolve the symbolic links of a home directory that exists, so it cannot compare a path with the home directory |
+| `--python: the home directory of askai's user is not known: the password file has no entry for the user, and HOME is not an absolute path` | `askai` runs as a user without an entry in the password file, as in some containers, and the environment variable `HOME` is not set or is not an absolute path; set `HOME` |
+
+The home directory is the value of the environment variable `HOME`, and
+also the directory of the user in the password file. Every program in the
+cage can read `/usr`, so `askai` also stops if the home directory is in
+`/usr`, with `--python: /usr contains the home directory, and a program in
+askai-cage can read /usr`.
+
+`askai` checks no other directory. `PREFIX` must contain nothing that a
+model should not read: for `~/.local/bin/python3`, the program could read
+all of `~/.local`. The startup report lists what the
+interpreter can read, under `python can read:`.
+
+At startup, `askai` runs `askai-cage --check` and then the interpreter in
+the cage, to write its version. The tool is off, and the startup report
+states the reason, if `askai-cage` is not next to `askai` or does not run,
+if the kernel does not support Landlock or `askai-cage` contains no seccomp
+filter for the architecture, if `askai` runs as root, or if the interpreter
+does not run in the cage, for example because the file of the value does
+not exist. While the tool is off, a role that names `python` stops `askai`
+with exit status 2, as a name of any tool that `askai` does not offer does.
+
+#### `lean`
+
+The member of the file is `tools.lean.program`. The value is the absolute
+path of the program `lean` of a Lean 4 toolchain, of the form
+`PREFIX/bin/lean`. The default is none, and `askai` offers no tool `lean`.
+
+With `lean`, `askai` offers the tool `lean`, which checks a Lean 4 file
+that the caller wrote. `askai` runs the program in `askai-cage` as it runs
+the interpreter of `python`, and the rules, the messages and the startup
+check of `python` apply with `--lean` in place of `--python`. Lean needs
+threads, and `askai-cage` limits them in a new user namespace. So the tool
+is also off if the kernel lets a user without privileges make no user
+namespace. The startup report then says `askai-cage: the user namespace:`
+and the error of the kernel, such as `Operation not permitted` or `No space
+left on device`.
+
+The value is the program of the toolchain itself, not the launcher that
+elan installs as `lean`: the launcher starts another program, which the
+cage refuses. For a toolchain of elan the value is
+`~/.elan/toolchains/NAME/bin/lean`, written as an absolute path, where
+`NAME` is the directory of the toolchain, such as
+`leanprover--lean4---v4.37.0`. The program can then read that directory of
+the toolchain, which is in the home directory and does not contain it.
+
+Lean runs the programs of a file while it checks the file, for example
+those of `#eval` and of macros. They run in the cage too.
+
+#### `lean-path`
+
+The member of the file is `tools.lean.path`. The value is a string of
+directories with `:` between them. The default is none: a file of the tool
+`lean` can then import only the modules of the toolchain.
+
+With `lean-path`, a file can also import the compiled modules in the
+directories of the value. `askai` gives the value to Lean as the
+environment variable `LEAN_PATH`, and the cage lets Lean read the
+directories. For a project of Lake that is built, the value is what `lake
+env printenv LEAN_PATH` prints in the directory of the project. With the
+directories of a project that depends on Mathlib, a file can begin with
+`import Mathlib`. `askai` resolves the symbolic links of each directory
+once, at startup, checks the resolved path, and passes that path to
+`askai-cage`. The cage lets Lean read a directory only if it exists then.
+The startup report lists the resolved directories, after `/usr` and
+`PREFIX`, under `lean can read:`.
+
+`askai` stops with exit status 2 for a value without `lean`, and for a
+directory that is not an absolute path or that would let a file read the
+files of `askai`'s user or the state of the running system:
+
+| Message | Cause |
+| ------- | ----- |
+| `--lean-path needs --lean` | `lean` is not set |
+| `--lean-path: a directory is not an absolute path: lib` | a directory of the value does not begin with `/` |
+| `--lean-path: a directory is the root directory: /` | a directory, with its symbolic links resolved, is the root directory |
+| `--lean-path: a directory contains the home directory: /home` | a directory, with its symbolic links resolved, is the home directory of `askai`'s user or a directory above it |
+| `--lean-path: a directory is /proc, /sys, /dev or /run, or in one of them: /proc/self` | a directory, with its symbolic links resolved, is one of these directories or a path in one |
+
+`askai-cage` has room for 32 paths, and `PREFIX` of `lean` is one of them
+unless it is `/usr`. With more directories that exist, the tool `lean` is
+off, and the startup report says `more than 32 directories for askai-cage,
+with the directory above the directory of bin`.
+
 #### `notes`
 
 The member of the file is `tools.notes.directory`. The value is the path
@@ -1859,9 +1992,9 @@ optional. There is no default.
 
 - `tools` is an array of the tools that the clients of the role may list
   and call. The default is `[]`, no tool. Each name must be a tool that
-  `askai` offers in this run: the ask tool, `man`, `git`, `code`, `notes`,
-  `test_task`, `background`, `jobs`, `wait`, `timer` or a tool of a
-  plugin. With any other name, `askai` stops with exit status 2, for
+  `askai` offers in this run: the ask tool, `man`, `git`, `code`, `python`,
+  `lean`, `notes`, `test_task`, `background`, `jobs`, `wait`, `timer` or a
+  tool of a plugin. With any other name, `askai` stops with exit status 2, for
   example with `man` without `"enabled": true` in `tools.man`, or with
   `compact` or `findings`. A role may name a tool that the member `tools`
   denies to clients, but its clients do not get that tool.
@@ -2018,7 +2151,7 @@ the built-in tools in the member `tools`, and it has a plugin, the members
 each member in one file. The numbers and sizes are the defaults, except
 `temperature`, `max-tokens`, `slots`, `context`, `memory-high` and
 `test-stall`. The file turns on `upstream-tools`, `man`, `git`, `code`,
-`notes` and `client-jobs`.
+`python`, `lean`, `notes` and `client-jobs`.
 
 The file does not work as it is. Change or remove these members before
 use:
@@ -2034,6 +2167,8 @@ use:
 | `path` of the plugin in `plugins` | `"/usr/libexec/askai/godbolt.so"` | set the real path of `godbolt.so`, or remove the plugin and the names of its tools in `tools` and `roles` |
 | `repositories` in `tools.git` | `"/srv/git/proj"` | set repositories that exist |
 | `compile-commands` in `tools.code` | `"proj=/srv/build/proj/compile_commands.json"` | name a repository of `tools.git`, or give its absolute path, and its compile commands, or remove the object |
+| `program` in `tools.python` | `"/usr/bin/python3"` | set your interpreter, or remove the object |
+| `program` and `path` in `tools.lean` | `"/opt/lean/bin/lean"` and two directories of a project in `/srv/lean/proj` | set the program `lean` of your toolchain and the directories of your compiled modules, or remove the object |
 | `agent` | `"bro"` | name the agent of the instance, which every member of the session sees |
 | `name` in `service` | `"gpu1"` | choose a distinct stable name for each instance of the agent |
 | `transcripts` | `"/var/lib/askai/transcripts.git"` | choose the separate transcript repository |
@@ -2046,11 +2181,13 @@ change nothing. `tls-allow-rsa` is `false` too.
 
 The file has these effects on the tools and the policy:
 
-- `tools` turns on `man`, `git`, `code`, `notes` and the tools of
-  `client-jobs` with its objects of the built-in tools, allows clients
-  every tool, and denies `godbolt_compile` to the upstream model. `code` is
-  on only where `askai-code` runs.
-- The role `admin` grants every tool but `code`, which no role lists, and
+- `tools` turns on `man`, `git`, `code`, `python`, `lean`, `notes` and the
+  tools of `client-jobs` with its objects of the built-in tools, allows
+  clients every tool, and denies `godbolt_compile` to the upstream model.
+  `code` is on only where `askai-code` runs, and `python` and `lean` only
+  where their interpreters run in the cage of `askai-cage`.
+- The role `admin` grants every tool but `code`, `python` and `lean`, which
+  no role lists, and
   `GET /metrics`. It has no `upstream`, so the upstream may call each tool of
   the role that `askai` can lend, but not `godbolt_compile`, which the member
   `tools` denies to the upstream.
