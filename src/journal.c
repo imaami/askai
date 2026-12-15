@@ -86,12 +86,9 @@ struct journal_item {
 static char const REF[] = "refs/heads/reasoning/";
 
 /* The options of the git processes of the journal, which
- * git_run_dir_argv() writes after the fixed options. With these options,
- * git calls fsync() on every file that it writes to the repository.
+ * git_run_dir_argv() writes after the fixed options.
  */
-static char const *const git_options[] = {
-	"-c", "core.fsync=all", "-c", "core.fsyncMethod=fsync", nullptr
-};
+static char const *const git_options[] = { GIT_OPTIONS_FSYNC, nullptr };
 
 static_assert((sizeof(struct journal_item) + sizeof(struct journal_record) +
                JOURNAL_CONTROL_RECORD + 1) * JOURNAL_CONTROL <= JOURNAL_CONTROL_BYTES);

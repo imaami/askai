@@ -58,6 +58,14 @@ struct oid;
         "-c", "maintenance.auto=false", \
         "-c", "log.showSignature=false"
 
+/** The options with which git calls fsync() on every file that it writes
+ *  to a repository. Without them git does not sync the files of loose
+ *  objects, and after a system crash a branch can name objects that have
+ *  no content.
+ */
+#define GIT_OPTIONS_FSYNC \
+        "-c", "core.fsync=all", "-c", "core.fsyncMethod=fsync"
+
 /** The time from SIGTERM to SIGKILL at the deadline of a git process that
  *  askai or askai-cli runs, in nanoseconds. It is one second. git removes
  *  its lock files after SIGTERM.

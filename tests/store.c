@@ -88,7 +88,9 @@ prefix (struct store const *store,
 	CHECK(!git_run_dir_argv(&dir, nullptr, argv, array_size(argv)));
 	char fixed[1024];
 	join(argv, fixed, sizeof fixed);
-	int k = snprintf(text, size, "%s --literal-pathspecs -c core.bare=true -C %s --git-dir=.",
+	int k = snprintf(text, size,
+	                 "%s --literal-pathspecs -c core.bare=true"
+	                 " -c core.fsync=all -c core.fsyncMethod=fsync -C %s --git-dir=.",
 	                 fixed, store_directory(store));
 	CHECK(k > 0 && (size_t)k < size);
 }

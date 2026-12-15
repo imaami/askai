@@ -36,10 +36,10 @@ struct store {
 };
 
 /* The options of git after the fixed options of git_run: literal paths,
- * and no worktree.
+ * no worktree, and a sync of every file that git writes.
  */
 static char const *const store_options[] = {
-	"--literal-pathspecs", "-c", "core.bare=true", nullptr
+	"--literal-pathspecs", "-c", "core.bare=true", GIT_OPTIONS_FSYNC, nullptr
 };
 
 /* The place in a row of cmds[] where store_command() puts the next of the
