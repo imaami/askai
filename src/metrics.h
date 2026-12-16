@@ -82,22 +82,23 @@ struct metrics_kept {
  *  not lent, or of no tool's name, and PLUGIN a tool of a plugin that
  *  askai loaded from a file.
  */
-#define METRICS_LENT_LIST(X)        \
-        X(NONE,       "unknown")    \
-        X(MAN,        "man")        \
-        X(GIT,        "git")        \
-        X(CODE,       "code")       \
-        X(PYTHON,     "python")     \
-        X(LEAN,       "lean")       \
-        X(NOTES,      "notes")      \
-        X(COMPACT,    "compact")    \
-        X(FINDINGS,   "findings")   \
-        X(BACKGROUND, "background") \
-        X(JOBS,       "jobs")       \
-        X(WAIT,       "wait")       \
-        X(TIMER,      "timer")      \
-        X(PIPELINE,   "pipeline")   \
-        X(PLUGIN,     "plugin")
+#define METRICS_LENT_LIST(X)           \
+        X(NONE,        "unknown")      \
+        X(MAN,         "man")          \
+        X(GIT,         "git")          \
+        X(RCS_HISTORY, "rcs_history")  \
+        X(CODE,        "code")         \
+        X(PYTHON,      "python")       \
+        X(LEAN,        "lean")         \
+        X(NOTES,       "notes")        \
+        X(COMPACT,     "compact")      \
+        X(FINDINGS,    "findings")     \
+        X(BACKGROUND,  "background")   \
+        X(JOBS,        "jobs")         \
+        X(WAIT,        "wait")         \
+        X(TIMER,       "timer")        \
+        X(PIPELINE,    "pipeline")     \
+        X(PLUGIN,      "plugin")
 
 #define METRICS_LENT_ID(id, label) LENT_##id,
 enum metrics_lent {

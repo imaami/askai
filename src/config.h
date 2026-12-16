@@ -81,6 +81,9 @@ enum config_flag {
 
 	/** offer the tool pipeline (src/pipeline.h) */
 	CFG_PIPELINE = FLAG_OWN(15),
+
+	/** offer rcs_history in the repositories of --git */
+	CFG_RCS_HISTORY = FLAG_OWN(16),
 };
 
 /**

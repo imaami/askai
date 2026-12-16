@@ -193,6 +193,7 @@ The first set is the tools of the clients. A client lists them with
 | `ask_ai`, or the name that `tool-name` sets | always |
 | `man` | with `"enabled": true` in `tools.man` |
 | `git` | with `repositories` in `tools.git` |
+| `rcs_history` | with `repositories` and `"rcs-history": true` in `tools.git` |
 | `code` | with `compile-commands` in `tools.code`, when `askai-code` runs |
 | `python` | with `program` in `tools.python`, when the interpreter runs in the cage of `askai-cage` |
 | `lean` | with `program` in `tools.lean`, when `lean` runs in the cage of `askai-cage` |
@@ -206,10 +207,9 @@ The second set is the tools of the upstream model. `askai` offers them
 only with `"upstream-tools": true`, and only in the turns of an `ask_ai`
 call (section [Tools for the upstream model, in
 `upstream`](#tools-for-the-upstream-model-in-upstream)).
-They are `man`, `git`, `code`, `python`, `lean`, `notes`, `pipeline` and the
-plugin tools whose
-kind has the flag `TOOL_LENT` (`src/tool.h`), and `compact`, `findings` (with
-`notes`),
+They are `man`, `git`, `rcs_history`, `code`, `python`, `lean`, `notes`,
+`pipeline` and the plugin tools whose kind has the flag `TOOL_LENT`
+(`src/tool.h`), and `compact`, `findings` (with `notes`),
 `background`, `jobs`, `wait` and `timer`. `compact` never appears in
 `tools/list`, and a role cannot name it. `findings` appears in `tools/list`
 with `notes`, as a tool of the clients that lists, shows and expands the
@@ -1554,6 +1554,7 @@ These options are members of the objects `man`, `git`, `code`, `python`,
 | ------ | ------------------ |
 | `--man` | `tools.man.enabled` |
 | `--git PATH` | `tools.git.repositories` |
+| `--rcs-history` | `tools.git.rcs-history` |
 | `--git-timeout SECONDS` | `tools.git.timeout` |
 | `--code REPO=FILE` | `tools.code.compile-commands` |
 | `--code-unconfined` | `tools.code.unconfined` |
@@ -1689,6 +1690,15 @@ does not exist and one that is not reachable. A failed `read` or `cat-file` of
 a `commit:path` gets only the note that the commit has no file at that path,
 and other failed `show` and `cat-file` calls give a generic committed-object
 error, so that Git's local-file existence hints cannot reveal uncommitted paths.
+
+#### `rcs-history`
+
+The boolean `tools.git.rcs-history` defaults to false. Enable it with a
+`--git` repository to offer the read-only tool `rcs_history`. Its evidence
+tables are committed under the tag `rcs-evidence`. A call selects a
+repository and section. The `revisions` and `symbols` sections also require
+a source identifier from the `sources` table. The tool supports the Git tool's
+output window and timeout.
 
 #### `git-timeout`
 
