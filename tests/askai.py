@@ -15452,18 +15452,19 @@ def check_turn_apis(binary, up):
                                  {"type": "user_input", "content": [text(woke)]}], given
 
             # A model output goes back with the white space that begins it,
-            # from its start and from deltas of white space alone; a step of
-            # blank text after it is left out.
+            # from its start and from deltas of white space alone, here 11
+            # bytes, all that the reader holds; a step of blank text after
+            # it is left out.
             spaced = "\n\n \t \r\n   \n  Then this."
             script[:] = [lambda r: (200, interactions_turn([
-                             ("text", " \n", spaced), ("text", "", " \n\n"),
+                             ("text", "\n", spaced), ("text", "", " \n\n"),
                              ("call", "c1", "git", json.dumps(log))])),
                          lambda r: (200, interactions_turn([("text", "A", "")]))]
             count = len(up.requests)
             result = ai.ask("Q")
             assert result["content"][0]["text"] == "A", result
             given = up.requests[count + 1]["body"]["input"]
-            assert given[1] == output(" \n" + spaced), given
+            assert given[1] == output("\n" + spaced), given
             assert [g["type"] for g in given[2:]] == \
                 ["function_call", "function_result"], given
 
