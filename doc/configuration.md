@@ -884,8 +884,9 @@ double, such as `1e400`.
 The value is an integer from 1 to 2147483647. The default is none, and
 `askai` sends no limit, except with the API `messages`, which requires one.
 With `messages`, the default is 128000, the output limit of the current
-Claude models. A model with a lower limit, such as an older Claude model,
-needs `max-tokens`.
+Claude models. Anthropic's API refuses a request whose limit is above the
+model's, so a larger value, such as 131072, fails with every current
+model, and an older model with a lower limit needs `max-tokens`.
 
 `max-tokens` sets the limit of output tokens of each upstream request.
 `askai` marks an answer that the limit cuts off. A model's thinking is
