@@ -5062,7 +5062,8 @@ mcp_slot_start (struct mcp_slot    *slot,
 	}
 	struct mcp_req *req = slot->req;
 	struct mcp *mcp = req->mcp;
-	struct json_object *const input = mcp->st->inputs >> slot->tool & 1 ? jb_get(args, "input")
+	struct json_object *const input = slot->tool < TOOL_MAX &&
+	                                  mcp->st->inputs >> slot->tool & 1 ? jb_get(args, "input")
 	                                                                    : nullptr;
 	if (input && !json_object_is_type(input, json_type_string)) {
 		mcp_slot_tell(slot, CSTR_VIEW("The input argument must be a string."), TOOL_FAILED);
