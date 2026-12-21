@@ -10,9 +10,9 @@
 
 #include "compat.h"
 #include "cstr_view.h"
-#include "dstr.h"
 #include "flag.h"
 
+struct dstr;
 struct json_object;
 
 /** How the upstream's requests and answers are written: X(ID, name, auth),
@@ -219,15 +219,9 @@ ai_sink (struct ai_sink const s)
 #define ai_sink(...) (ai_sink)((struct ai_sink){__VA_ARGS__})
 
 /** What the reading of a streamed answer keeps from one event to the next:
- *  made by ai_reader(), readied for each stream by ai_reader_reset(), and
- *  freed by ai_reader_fini().
+ *  zeroed before its first.
  */
 struct ai_reader {
-	/** The white space that begins the text of the content block or step
-	 *  held - 1, escaped as the inside of a JSON string. It waits here
-	 *  until other text opens the item of the block in the replay, as the
-	 *  APIs refuse a blank text. The buffer stays for the next block. */
-	struct dstr space;
 	uint32_t open;   /**< 1 + the content block whose item in the replay
 	                      is open, in Anthropic's Messages, or 1 + the step
 	                      whose item is open, in Gemini's Interactions;
@@ -252,31 +246,14 @@ struct ai_reader {
 	};
 	uint32_t held;   /**< 1 + the content block, in Anthropic's Messages,
 	                      or 1 + the step, in Gemini's Interactions, whose
-	                      white space is in space; else 0 */
+	                      text begins with the white space in space; else
+	                      0 */
+	uint8_t  spaces; /**< the number of bytes in space */
+	/** The first bytes of that white space. They wait here until other
+	 *  text opens the item of the block in the replay, as the APIs refuse
+	 *  a blank text. The rest of the white space is lost. */
+	char     space[11];
 };
-
-/** Returns a reader for the first event of a stream. */
-static inline struct ai_reader
-ai_reader (void)
-{
-	return (struct ai_reader){ .space = DSTR_INIT };
-}
-
-/** Make @p reader ready for the first event of another stream. Its buffer
- *  stays for reuse.
- */
-static inline void
-ai_reader_reset (struct ai_reader *reader)
-{
-	*reader = (struct ai_reader){ .space = dstr_move(&reader->space) };
-}
-
-/** Free the buffer of @p reader, which stays usable. */
-static inline void
-ai_reader_fini (struct ai_reader *reader)
-{
-	dstr_cleanup(&reader->space);
-}
 
 /** What ends an answer the output token limit cut short. */
 #define AI_CUT_NOTE "\n\n[The answer was cut short by the output token limit.]"

@@ -15183,10 +15183,12 @@ def check_turn_apis(binary, up):
         # back in their places among the text and the calls, but a blank
         # text block, and the text of a delta with no index; a text block
         # goes back with the white space that begins it, also from deltas
-        # of white space alone; arguments may come with the call's start;
-        # the results go in one message. The answer keeps every text.
+        # of white space alone, up to 11 bytes of it; arguments may come
+        # with the call's start; the results go in one message. The
+        # answer keeps every text.
         blocks = [("thinking", "Plan it.", "sig/1"), ("text", "Looking."), ("text", ""),
                   ("text", " \n\n"), ("text", "\n\n \t \r\n   \n  Then this."),
+                  ("text", " " * 15 + "\nPast it."),
                   ("thinking", "", "sig2"),
                   ("tool", "c1", "git", json.dumps(log)), ("redacted", "opaque=="),
                   ("tool", "c2", "git", "{\"repo\":"),
@@ -15210,6 +15212,7 @@ def check_turn_apis(binary, up):
                 {"type": "thinking", "thinking": "Plan it.", "signature": "sig/1"},
                 {"type": "text", "text": "Looking."},
                 {"type": "text", "text": "\n\n \t \r\n   \n  Then this."},
+                {"type": "text", "text": " " * 11 + "\nPast it."},
                 {"type": "thinking", "thinking": "", "signature": "sig2"},
                 {"type": "tool_use", "id": "c1", "name": "git", "input": log},
                 {"type": "redacted_thinking", "data": "opaque=="},

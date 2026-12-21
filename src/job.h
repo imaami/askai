@@ -326,7 +326,6 @@ struct job {
 	struct buf             wire;        /**< home's: a streamed answer's bytes
 	                                         yet to read */
 	struct jb_parser       parser;      /**< home's: of the stream's event */
-	struct ai_reader       reader;      /**< home's: of the stream's events */
 	struct loop           *front;       /**< the front's loop, set as it is made */
 	struct http_request   *transfer;    /**< home's: the request upstream */
 	char                  *cancel_url;  /**< home's: native background job's
@@ -384,13 +383,14 @@ struct job {
 	                                         0: unknown */
 	uint32_t               archive_turn; /**< the front's: provider turn number */
 	struct flag32          flags;       /**< home's: what it notes of the run */
+	struct ai_reader       reader;      /**< home's: of the stream's events */
 	uint16_t               http;        /**< home writes before JOB_DONE:
 	                                         the answer's HTTP status */
 	uint8_t                status;      /**< home writes before JOB_DONE:
 	                                         enum job_status */
 	uint8_t                asks;        /**< the front's, before JOB_START:
 	                                         enum job_ask */
-	char                   reason[51];  /**< home's: the answer's stop reason.
+	char                   reason[47];  /**< home's: the answer's stop reason.
 	                                         The array is longer than any
 	                                         reason that the providers name,
 	                                         and its size leaves no padding at
@@ -423,7 +423,6 @@ job_init (struct job  *job,
 	list_init(&job->feed);
 	list_init(&job->auth.hook);
 	job->front = front;
-	job->reader = ai_reader();
 	atomic_init(&job->progress, 0);
 	atomic_init(&job->home_bits, 0);
 	atomic_init(&job->front_bits, 0);
@@ -454,7 +453,6 @@ job_fini (struct job *job)
 	job_drop_answer(job);
 	buf_fini(&job->key);
 	buf_fini(&job->wire);
-	ai_reader_fini(&job->reader);
 }
 
 /** Set @p bit in @p word, and post @p msg to @p loop with a reference if
