@@ -15181,19 +15181,23 @@ def check_turn_apis(binary, up):
 
         # Anthropic's Messages: thinking blocks, signed, and a redacted one go
         # back in their places among the text and the calls, but a blank
-        # text block, and the text of a delta with no index; arguments may
-        # come with the call's start; the results go in one message.
+        # text block, and the text of a delta with no index; a text block
+        # goes back with the white space that begins it, also from deltas
+        # of white space alone; arguments may come with the call's start;
+        # the results go in one message. The answer keeps every text.
         blocks = [("thinking", "Plan it.", "sig/1"), ("text", "Looking."), ("text", ""),
-                  ("text", " \n\n"), ("thinking", "", "sig2"),
+                  ("text", " \n\n"), ("text", "\n\n \t \r\n   \n  Then this."),
+                  ("thinking", "", "sig2"),
                   ("tool", "c1", "git", json.dumps(log)), ("redacted", "opaque=="),
                   ("tool", "c2", "git", "{\"repo\":"),
                   ("whole", "c3", "git", json.dumps(log))]
         with run("messages", "/v1/messages") as ai:
+            answer = [("text", "A"), ("text", " "), ("text", "\t    \r\n   B")]
             script[:] = [lambda r: (200, messages_turn(blocks, stray=True)),
-                         lambda r: (200, messages_turn([("text", "A")], "end_turn"))]
+                         lambda r: (200, messages_turn(answer, "end_turn"))]
             count = len(up.requests)
             result = ai.ask("Q")
-            assert result["content"][0]["text"] == "A", result
+            assert result["content"][0]["text"] == "A \t    \r\n   B", result
             first, second = up.requests[count:]
             tools = first["body"]["tools"]
             assert [t["name"] for t in tools] == TURN_TOOLS and \
@@ -15205,6 +15209,7 @@ def check_turn_apis(binary, up):
             assert messages[1] == {"role": "assistant", "content": [
                 {"type": "thinking", "thinking": "Plan it.", "signature": "sig/1"},
                 {"type": "text", "text": "Looking."},
+                {"type": "text", "text": "\n\n \t \r\n   \n  Then this."},
                 {"type": "thinking", "thinking": "", "signature": "sig2"},
                 {"type": "tool_use", "id": "c1", "name": "git", "input": log},
                 {"type": "redacted_thinking", "data": "opaque=="},
@@ -15442,6 +15447,22 @@ def check_turn_apis(binary, up):
                               interactions_turn([("text", "A", "")])], "input")
             assert given[3:] == [thought([], "sigW"), output("Waiting."),
                                  {"type": "user_input", "content": [text(woke)]}], given
+
+            # A model output goes back with the white space that begins it,
+            # from its start and from deltas of white space alone; a step of
+            # blank text after it is left out.
+            spaced = "\n\n \t \r\n   \n  Then this."
+            script[:] = [lambda r: (200, interactions_turn([
+                             ("text", " \n", spaced), ("text", "", " \n\n"),
+                             ("call", "c1", "git", json.dumps(log))])),
+                         lambda r: (200, interactions_turn([("text", "A", "")]))]
+            count = len(up.requests)
+            result = ai.ask("Q")
+            assert result["content"][0]["text"] == "A", result
+            given = up.requests[count + 1]["body"]["input"]
+            assert given[1] == output(" \n" + spaced), given
+            assert [g["type"] for g in given[2:]] == \
+                ["function_call", "function_result"], given
 
         # The tokens used are total_input_tokens plus total_output_tokens,
         # which leave out the thinking. If that sum is not known, the tokens

@@ -565,7 +565,7 @@ home_job_reset (struct job *job,
 	job->flags = flag32(flags);
 	job->http = 0;
 	job->ev = job->evlen = job->line = job->scan = job->used = 0;
-	job->reader = (struct ai_reader){};
+	ai_reader_reset(&job->reader);
 	job->reason[0] = '\0';
 }
 

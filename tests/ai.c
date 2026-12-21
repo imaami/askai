@@ -50,10 +50,11 @@ integers_only (enum ai_api  api,
 	if (!ev)
 		return false;
 	struct ai_sink const sink = ai_sink(.text = ignore_text);
-	struct ai_reader reader = {};
+	struct ai_reader reader = ai_reader();
 	struct ai_event out = {};
 	converted = 0;
 	(void)ai_event(api, &reader, ev, &sink, &out);
+	ai_reader_fini(&reader);
 	json_object_put(ev);
 	return !converted;
 }
@@ -216,7 +217,7 @@ chatgpt_replay (void)
 	struct replay_test test = { .replay = dstr("[{}") };
 	struct ai_sink const sink = ai_sink(.text = ignore_text, .call = replay_call,
 	                                    .replay = replay_text, .user = &test);
-	struct ai_reader reader = {};
+	struct ai_reader reader = ai_reader();
 	struct ai_event out = {};
 	struct json_object *ev = json_tokener_parse(
 		"{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{"
@@ -247,6 +248,7 @@ chatgpt_replay (void)
 	CHECK(!ai_event(AI_RESPONSES, &reader, ev, &sink, &out));
 	CHECK(out.error && !strcmp(out.error, "ChatGPT plan usage limit exceeded."));
 	json_object_put(ev);
+	ai_reader_fini(&reader);
 }
 
 int

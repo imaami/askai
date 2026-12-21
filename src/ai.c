@@ -961,6 +961,44 @@ ai_call_start (struct ai_sink const *sink,
 	return sink->call(sink->user, &call);
 }
 
+/* Pass @p text, a piece of the text of the content block or step @p at, to
+ * sink->text, and to the replay if the item of the block is open in it
+ * (reader->open). Text that is not only white space opens the item with
+ * @p head and the white space that began the block, which waits in
+ * reader->space until then, because the APIs refuse a blank text. A block
+ * that stays blank is left out of the replay.
+ */
+static int
+ai_block_text (struct ai_sink const *sink,
+               struct ai_reader     *reader,
+               uint32_t              at,
+               struct json_object   *text,
+               struct cstr_view      head)
+{
+	struct cstr_view const piece = jb_view(text);
+	int e = ai_put_text(sink, piece);
+	if (e || !piece.len)
+		return e;
+	if (reader->open == at + 1)
+		return ai_replay_text(sink, text);
+	bool const kept = reader->held == at + 1;
+	if (!cstr_view_trim_end(piece).len) {
+		if (!sink->replay)
+			return 0;
+		if (!kept) {
+			dstr_clear(&reader->space);
+			reader->held = at + 1;
+		}
+		return jb_escape_cat(piece, &reader->space);
+	}
+	reader->open = at + 1;
+	e = ai_replay(sink, head);
+	if (!e && kept)
+		e = ai_replay(sink, cstr_view_n(dstr_get(&reader->space),
+		                                dstr_len(&reader->space)));
+	return e ? e : ai_replay_text(sink, text);
+}
+
 /* Pass the start of @p block, the content block @p at of Anthropic's
  * Messages, to @p sink. The id and the name of a tool call go to
  * sink->call. The start of a thinking block goes to the replay, and
@@ -992,13 +1030,11 @@ ai_messages_start (struct ai_sink const *sink,
 }
 
 /* Pass the pieces of @p delta, a delta of the content block @p at of
- * Anthropic's Messages, to @p sink. Text goes to sink->text, thinking to
- * sink->thought, and a piece of the arguments of a tool call to
- * sink->call. If the item of block @p at is open in the replay
- * (reader->open), the text, the thinking and the signature also go to the
- * replay. Otherwise the first text of a text block that is not only white
- * space opens the item of the block, because the API refuses a blank text
- * block in a turn. Set AI_EV_THOUGHT if the delta contains thinking.
+ * Anthropic's Messages, to @p sink. Text goes to sink->text and to the
+ * replay (ai_block_text()), thinking to sink->thought, and a piece of the
+ * arguments of a tool call to sink->call. If the item of block @p at is
+ * open in the replay (reader->open), the thinking and the signature also
+ * go to the replay. Set AI_EV_THOUGHT if the delta contains thinking.
  */
 static int
 ai_messages_delta (struct ai_sink const *sink,
@@ -1016,19 +1052,9 @@ ai_messages_delta (struct ai_sink const *sink,
 	};
 	bool open = reader->open == at + 1;
 	switch (cstr_view_index(kinds, KINDS, jb_view(jb_get(delta, "type")))) {
-	case TEXT: {
-		struct json_object *text = jb_get(delta, "text");
-		struct cstr_view piece = jb_view(text);
-		int e = ai_put_text(sink, piece);
-		if (e)
-			return e;
-		if (open)
-			return ai_replay_text(sink, text);
-		if (!cstr_view_trim_end(piece).len)
-			return 0;
-		reader->open = at + 1;
-		return ai_replay_open(sink, CSTR_VIEW(",{\"type\":\"text\",\"text\":\""), text);
-	}
+	case TEXT:
+		return ai_block_text(sink, reader, at, jb_get(delta, "text"),
+		                     CSTR_VIEW(",{\"type\":\"text\",\"text\":\""));
 	case THINKING: {
 		struct json_object *text = jb_get(delta, "thinking");
 		int e = ai_put_thought(sink, jb_view(text), out);
@@ -1215,10 +1241,9 @@ ai_interactions_close (struct ai_sink const *sink,
 }
 
 /* Pass @p text, a piece of text of step @p at of Gemini's Interactions, to
- * sink->text and to the replay. The text goes into the open item if that
- * item is the model output of step @p at. If no item is open, text that is
- * not only white space starts a new model output item for step @p at.
- * Otherwise the text does not go to the replay.
+ * sink->text, and to the replay as the text of the model output item of
+ * step @p at (ai_block_text()), unless another item is open in the replay,
+ * or the thought of step @p at.
  */
 static int
 ai_interactions_text (struct ai_sink const *sink,
@@ -1226,18 +1251,12 @@ ai_interactions_text (struct ai_sink const *sink,
                       uint32_t              at,
                       struct json_object   *text)
 {
-	struct cstr_view piece = jb_view(text);
-	int e = ai_put_text(sink, piece);
-	if (e)
-		return e;
-	if (reader->open == at + 1)
-		return reader->state == AI_INTERACTIONS_OUTPUT ? ai_replay_text(sink, text) : 0;
-	if (reader->open || !cstr_view_trim_end(piece).len)
-		return 0;
-	reader->open = at + 1;
+	if (reader->open && (reader->open != at + 1 || reader->state != AI_INTERACTIONS_OUTPUT))
+		return ai_put_text(sink, jb_view(text));
 	reader->state = AI_INTERACTIONS_OUTPUT;
-	return ai_replay_open(sink, CSTR_VIEW(",{\"type\":\"model_output\",\"content\":"
-	                                      "[{\"type\":\"text\",\"text\":\""), text);
+	return ai_block_text(sink, reader, at, text,
+	                     CSTR_VIEW(",{\"type\":\"model_output\",\"content\":"
+	                               "[{\"type\":\"text\",\"text\":\""));
 }
 
 /* Write @p item, a summary item of the open thought, whole to the replay
