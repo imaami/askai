@@ -273,7 +273,7 @@ enum config_arg : uint8_t {
           "(default: none sent)")                                                                       \
         X(count,   MAX_TOKENS,       "max-tokens",       'n', UPSTREAM, ONE, "N",                       \
           "output token limit (default: none sent, but" NL                                              \
-          "4096 with the messages API)",                                                                \
+          "128000 with the messages API)",                                                              \
           ep.max_tokens, 1, INT32_MAX)                                                                  \
         X(custom,  EXTRA,            "extra",            'x', UPSTREAM, ONE, "JSON",                    \
           "JSON object that askai merges into each" NL                                                  \

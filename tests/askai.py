@@ -1089,7 +1089,7 @@ def check_protocols(binary, up):
     with Askai(binary, "--api", "messages", "-u", up.url("/v1/messages")) as ai:
         up.reply = lambda request: (200, ANSWERS["anthropic"])
         ai.ask()
-        assert up.last()["body"]["max_tokens"] == 4096
+        assert up.last()["body"]["max_tokens"] == 128000
         assert "model" not in up.last()["body"]
 
     # A Gemini URL's alt, whatever it was, is sse.

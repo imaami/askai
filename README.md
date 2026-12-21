@@ -3466,7 +3466,7 @@ Upstream AI ("upstream"):
   -t, --temperature N       sampling temperature, a number from 0
                             (default: none sent)
   -n, --max-tokens N        output token limit (default: none sent, but
-                            4096 with the messages API)
+                            128000 with the messages API)
   -x, --extra JSON          JSON object that askai merges into each
                             request body, recursively; a null member
                             removes that key

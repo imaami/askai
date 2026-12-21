@@ -14,8 +14,11 @@
 #include "jb.h"
 #include "util.h"
 
-/** Anthropic requires max_tokens; this fits every model's output limit. */
-enum { MESSAGES_MAX_TOKENS = 4096 };
+/** Anthropic requires max_tokens. A model's thinking counts against it, so
+ *  the default is the output limit of the current Claude models; an older
+ *  model with a lower limit needs --max-tokens.
+ */
+enum { MESSAGES_MAX_TOKENS = 128000 };
 
 /* The state of the reading of Gemini's Interactions (struct ai_reader's
  * state): in AI_INTERACTIONS_KIND, the type of the open step, or the end of
