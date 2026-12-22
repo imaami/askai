@@ -1,6 +1,6 @@
 /** @file git.c
  *
- * The git tool.
+ * The git and rcs_history tools.
  */
 #define _GNU_SOURCE /* mempcpy() */
 #include <errno.h>
@@ -128,13 +128,12 @@ enum git_kind : uint8_t { GIT_OPTION, GIT_REVISION, GIT_PATH, GIT_KINDS };
 
 static_assert(OPTIONS + REVISIONS + PATHS <= ARGV, "the words of a call are at most ARGV");
 
-/* The options, the revisions and the paths of a call, each kind in the
- * order of the call, and its command and pattern. Each text ends with a
- * NUL and is a string of the arguments of the call, or a string that
- * git_argv() wrote into the member made of the call. Sorting the words of
- * argv allocates nothing but that one text.
+/* Each word has a trailing NUL. The parser borrows the input words and
+ * assembles derived words in call->made. Before the first park, a git
+ * call retains its parsed words and optional grep pattern in one buffer.
  */
 struct git_words {
+	char            *storage;   /* the packed words that survive a park */
 	struct cstr_view word[ARGV];
 	struct cstr_view command;   /* data is nullptr if the command is no
 	                               string of 1 to WORD bytes */
@@ -181,6 +180,29 @@ git_words_next (struct git_words const *w,
 	return w->word[(*at)++];
 }
 
+/* Copy just the parsed words and pattern, before the incoming JSON is
+ * reaped. The command points into git_command_names after validation.
+ * Each argument has already passed the word count and length limits.
+ */
+static int
+git_words_own (struct git_words *w)
+{
+	size_t const n = w->n + (w->pattern.data != nullptr);
+	if (!n)
+		return 0;
+	char *text = malloc(cstr_view_total(w->word, w->n) + w->pattern.len + n);
+	if (!text)
+		return ENOMEM;
+	w->storage = text;
+	for (size_t i = 0; i < n; ++i) {
+		struct cstr_view *word = i < w->n ? &w->word[i] : &w->pattern;
+		size_t const bytes = word->len + 1;
+		word->data = memcpy(text, word->data, bytes);
+		text += bytes;
+	}
+	return 0;
+}
+
 /**
  * All git processes of a call use the deadline and the view of its pin.
  * The roots of the pin are the commits in the options and in the
@@ -190,11 +212,9 @@ git_words_next (struct git_words const *w,
  */
 struct git_call {
 	struct git_pin         pin;
-	struct json_object    *args;
 	struct git_words       words;
-	struct dstr            made;     /* the words that git_argv() wrote, each
-	                                    with a NUL: an option with its value, a
-	                                    path in a tree, the commit of a tree */
+	struct dstr            made;     /* joined options, tree paths, or the
+	                                    revision selected by rcs_history */
 	char const            *argv[GIT_RUN_ARGV];
 	size_t                 command;
 	size_t                 n_revisions;
@@ -304,7 +324,7 @@ enum {
 };
 
 /* The commands: X(ID, name, options, takes, description, forced...), an
- * ID that no code uses, the name, the options that it accepts, the flags
+ * ID, the name, the options that it accepts, the flags
  * above for what it takes, its help, and the options that askai adds.
  * grep runs in one thread: with --break, -C or -W, a grep in threads
  * drops the line "Binary file ... matches" if that line comes first
@@ -366,6 +386,10 @@ enum {
         X(REV_PARSE, "rev-parse", rev_parse_options, 0,                                     \
           "Print the commit ID of each revision. The default revision is HEAD. --verify "   \
           "requires exactly one valid revision.", "--revs-only")
+
+#define GIT_COMMAND_ID(id, ...) GIT_COMMAND_##id,
+enum git_command { GIT_COMMAND_LIST(GIT_COMMAND_ID) };
+#undef GIT_COMMAND_ID
 
 static struct {
 	struct cstr_view const *options;
@@ -499,18 +523,21 @@ git_destroy (struct git **p_git)
 	free(git);
 }
 
-/* Returns the definition of the git tool. @p service is the struct git,
- * and the definition lists the names of its repositories. Returns nullptr
- * if out of memory.
- */
+/* The configured repository names for the input schemas of the git tools. */
 static struct json_object *
-git_definition (void const *service)
+git_repo_names (struct git const *git)
 {
-	struct git const *git = service;
-	static_assert(OPTIONS == 16 && REVISIONS == 4 && PATHS == 32, "the description says");
 	struct json_object *repos = json_object_new_array();
 	for (size_t i = 0; repos && i < git->n; ++i)
 		repos = jb_push_or_free(repos, jb_string(git->repo[i].name));
+	return repos;
+}
+
+/* Returns the definition of the git tool. */
+static struct json_object *
+git_definition (void const *service)
+{
+	static_assert(OPTIONS == 16 && REVISIONS == 4 && PATHS == 32, "the description says");
 	struct json_object *cmds = schema_names(git_command_names, array_size(git_command_names));
 	struct cstr_view const required[] = { CSTR_VIEW("repo") };
 	return jb_object(
@@ -539,7 +566,7 @@ git_definition (void const *service)
 			"\"todo\", \"HEAD~1\", \"--\", \"src/\"]}."),
 		"inputSchema", schema_object(
 			jb_object(
-				"repo", schema_enum(repos, nullptr),
+				"repo", schema_enum(git_repo_names(service), nullptr),
 				"command", schema_enum(cmds, nullptr),
 				"argv", schema_array(schema_property("string", nullptr), ARGV,
 					"The words of a git command line after git: the command, "
@@ -1005,47 +1032,63 @@ enum git_arg : uint8_t { GIT_ARG_LIST(GIT_ARG_ENUM) GIT_ARGS };
 static struct cstr_view const git_arg_names[] = { GIT_ARG_LIST(XL_VIEW) };
 #undef GIT_ARG_LIST
 
-/* Returns how the option @p word of argv takes the next word of argv as its
- * value, by the options @p allowed of the command: '=' for a long option,
- * as in --max-count 20, '#' for a short option, as in -n 20, or 0 if
- * @p word is whole as it is or is no option of the command.
+enum git_history_arg { HISTORY_REPO, HISTORY_SECTION, HISTORY_SOURCE, HISTORY_OFFSET };
+static struct cstr_view const git_history_args[] = {
+	[HISTORY_REPO] = CSTR_VIEW_INIT("repo"), [HISTORY_SECTION] = CSTR_VIEW_INIT("section"),
+	[HISTORY_SOURCE] = CSTR_VIEW_INIT("source"), [HISTORY_OFFSET] = CSTR_VIEW_INIT("offset"),
+};
+
+/* Evidence files published at the rcs-evidence tag by the RCS importer. */
+static struct cstr_view const git_history_sections[] = {
+	CSTR_VIEW_INIT("sources"), CSTR_VIEW_INIT("candidates"), CSTR_VIEW_INIT("decisions"),
+	CSTR_VIEW_INIT("overlaps"), CSTR_VIEW_INIT("conflicts"), CSTR_VIEW_INIT("initial-matches"),
+	CSTR_VIEW_INIT("attestations"), CSTR_VIEW_INIT("revisions"), CSTR_VIEW_INIT("symbols"),
+};
+
+/* Separator for a separately supplied option value: '=' for a long option
+ * (--max-count 20), NUL for direct concatenation (-n 20), or -1 if this
+ * spelling does not consume another word.
  */
-static char
-git_argv_value (struct cstr_view const *allowed,
-                struct cstr_view        word)
+static int
+git_option_separator (struct cstr_view const *allowed,
+                      struct cstr_view        word)
 {
-	char how = 0;
+	int separator = -1;
 	for (; allowed->data; ++allowed) {
 		if (cstr_view_equal(*allowed, word))
-			return 0;
+			return -1;
 		if (allowed->len != word.len + 1 || memcmp(allowed->data, word.data, word.len))
 			continue;
 		char const last = allowed->data[word.len];
-		how = last == '=' ? '=' : last == '#' || last == '*' ? '#' : how;
+		if (last == '=' || last == '#' || last == '*')
+			separator = last == '=' ? '=' : 0;
 	}
-	return how;
+	return separator;
 }
 
-/* Appends the texts @p part and a NUL to call->made, and returns the new
- * string. Before the first string, the function reserves @p room bytes,
- * which is room for every string that the words of argv can make, so that
- * a later string does not move an earlier one. Returns a view whose data
- * is nullptr if out of memory.
+/* Append one NUL-terminated word to made. The first call reserves room
+ * for all words, so a later word cannot move an earlier one.
  */
 static struct cstr_view
-git_argv_make (struct git_call        *call,
-               size_t                  room,
-               struct cstr_view const  part[static 3])
+git_argv_join (struct git_call  *call,
+               size_t            room,
+               struct cstr_view  left,
+               char              separator,
+               struct cstr_view  right)
 {
 	struct dstr *d = &call->made;
-	if (!dstr_len(d) && !dstr_reserve(d, room))
-		return cstr_view(nullptr);
 	size_t const at = dstr_len(d);
-	for (size_t i = 0; i < 3; ++i)
-		if (part[i].len)
-			(void)dstr_cat_n(d, part[i].data, part[i].len);
+	if (!at && !dstr_reserve(d, room))
+		return cstr_view(nullptr);
+	size_t const n = left.len + (separator != 0) + right.len;
+	if (dstr_space_left(d) <= n)
+		return cstr_view(nullptr);
+	(void)dstr_cat_n(d, left.data, left.len);
+	if (separator)
+		(void)dstr_cat_n(d, &separator, 1);
+	(void)dstr_cat_n(d, right.data, right.len);
 	(void)dstr_cat_n(d, "", 1);
-	return cstr_view_n(dstr_get(d) + at, dstr_len(d) - at - 1);
+	return cstr_view_n(dstr_get(d) + at, n);
 }
 
 /* Adds the tree @p word of an ls-tree, commit:dir with the colon at
@@ -1063,22 +1106,22 @@ git_argv_tree_word (struct git_call  *call,
 	struct git_words *w = &call->words;
 	size_t const at = (size_t)(colon - word.data);
 	struct cstr_view const dir = cstr_view_slice(word, at + 1, SIZE_MAX);
-	struct cstr_view const head[3] = { cstr_view_n(word.data, at) };
-	struct cstr_view const commit = git_argv_make(call, room, head);
+	struct cstr_view const commit = git_argv_join(call, room, cstr_view_n(word.data, at),
+	                                              0, cstr_view(nullptr));
 	if (!commit.data)
 		return 0;
 	git_words_add(w, GIT_REVISION, commit);
 	if (!dir.len)
 		return 1;
 	/* A directory with a slash at its end is the end of the word. */
-	struct cstr_view const tail[3] = { dir, CSTR_VIEW("/") };
-	w->tree = dir.data[dir.len - 1] == '/' ? dir : git_argv_make(call, room, tail);
+	w->tree = dir.data[dir.len - 1] == '/' ? dir
+	        : git_argv_join(call, room, dir, '/', cstr_view(nullptr));
 	return w->tree.data != nullptr;
 }
 
 /* Adds the word @p i of @p argv, a word before --, to the words of @p call
  * for the command @p c: an option, with the next word as its value if the
- * option takes one (git_argv_value()); the pattern of a grep, which is the
+ * option takes one (git_option_separator()); the pattern of a grep, which is the
  * word after -e or the first other word; a tree commit:dir of ls-tree
  * (git_argv_tree_word()); a path, if the word contains *, ? or [ or ends
  * with a slash, which no name of a revision does; or else a revision. The
@@ -1104,15 +1147,15 @@ git_argv_word (struct git_call    *call,
 			++w->patterns;
 			return 2;
 		}
-		char const how = next.data ? git_argv_value(commands[c].options, word) : 0;
-		struct cstr_view const joined[3] = {
-			word, how == '=' ? CSTR_VIEW("=") : cstr_view(nullptr), next
-		};
-		struct cstr_view const option = how ? git_argv_make(call, room, joined) : word;
-		if (!option.data)
-			return 0;
+		int const sep = next.data ? git_option_separator(commands[c].options, word) : -1;
+		struct cstr_view option = word;
+		if (sep >= 0) {
+			option = git_argv_join(call, room, word, (char)sep, next);
+			if (!option.data)
+				return 0;
+		}
 		git_words_add(w, GIT_OPTION, option);
-		return how ? 2 : 1;
+		return 1 + (sep >= 0);
 	}
 	if ((takes & GIT_TAKES_PATTERN) && !w->patterns) {
 		w->pattern = word;
@@ -1145,22 +1188,33 @@ git_argv_tree (struct git_call *call,
 	for (size_t i = 0; i < w->n; ++i) {
 		if (w->kind[i] != GIT_PATH)
 			continue;
-		struct cstr_view const inside[3] = { w->tree, w->word[i] };
-		w->word[i] = git_argv_make(call, room, inside);
+		w->word[i] = git_argv_join(call, room, w->tree, 0, w->word[i]);
 		if (!w->word[i].data)
 			return ENOMEM;
 	}
 	return 0;
 }
 
-/* Makes paths of the revisions of @p w after the first @p keep. A command
- * that takes a fixed number of revisions reads the words after them as
- * paths, as git does.
+/* Without an explicit --, interpret trailing words as paths when the
+ * command takes a fixed number of revisions. A diff range names two
+ * commits in one word. A single plain argument of blame is its path.
  */
 static void
 git_argv_rest (struct git_words *w,
-               size_t            keep)
+               uint64_t          takes)
 {
+	size_t const revisions = w->of[GIT_REVISION];
+	if (!revisions)
+		return;
+	size_t keep = 1;
+	if ((takes & GIT_TAKES_ONEPATH) && !w->of[GIT_PATH])
+		keep = revisions > 1;
+	else if (takes & GIT_TAKES_PAIR) {
+		size_t at = 0;
+		if (!strstr(git_words_next(w, GIT_REVISION, &at).data, ".."))
+			keep = 2;
+	} else if (!(takes & GIT_TAKES_FILES) || !(takes & GIT_TAKES_SINGLE))
+		return;
 	for (size_t i = 0; i < w->n; ++i) {
 		if (w->kind[i] != GIT_REVISION)
 			continue;
@@ -1304,7 +1358,7 @@ git_argv (struct git_call    *call,
 	size_t longest = 0;
 	size_t i = 0;
 	for (struct cstr_view word;
-	     i < n && (word = jb_text(jb_at(argv, i), 1, WORD, nullptr)).data; ++i) {
+	     n <= ARGV && i < n && (word = jb_text(jb_at(argv, i), 1, WORD, nullptr)).data; ++i) {
 		total += word.len;
 		longest = word.len > longest ? word.len : longest;
 	}
@@ -1324,8 +1378,8 @@ git_argv (struct git_call    *call,
 	i = n > 1 && cstr_view_equal(jb_view(jb_at(argv, 0)), CSTR_VIEW("git"));
 	w->argv = 1;
 	w->command = jb_view(jb_at(argv, i));
-	size_t const c = cstr_view_index(git_command_names, array_size(git_command_names),
-	                                 w->command);
+	size_t const c = cstr_view_index(git_command_names, array_size(git_command_names), w->command);
+	call->command = c;
 	/* git_call_command() refuses an unknown command, and the words after
 	 * it are not read. */
 	if (c == array_size(git_command_names))
@@ -1347,16 +1401,8 @@ git_argv (struct git_call    *call,
 		else if (!(read = git_argv_word(call, c, argv, i, room)))
 			return ENOMEM;
 	}
-	size_t const revisions = w->of[GIT_REVISION];
-	size_t at = 0;
-	char const *const first = revisions ? git_words_next(w, GIT_REVISION, &at).data : "";
-	size_t const keep =
-		paths ? revisions
-		: (takes & GIT_TAKES_ONEPATH) && !w->of[GIT_PATH] ? revisions > 1
-		: (takes & GIT_TAKES_FILES) && (takes & GIT_TAKES_SINGLE) ? 1
-		: takes & GIT_TAKES_PAIR ? 2 - !!strstr(first, "..")
-		: revisions;
-	git_argv_rest(w, keep);
+	if (!paths)
+		git_argv_rest(w, takes);
 	if (w->tree.data && git_argv_tree(call, room))
 		return ENOMEM;
 	if (!paths && (takes & GIT_TAKES_FILES) && !(takes & (GIT_TAKES_SINGLE | GIT_TAKES_PAIR)))
@@ -1368,33 +1414,21 @@ git_argv (struct git_call    *call,
 	return 0;
 }
 
-/*
- * Validate the call and retain its arguments and revision roots. Returns 0,
- * ENOMEM, or EINVAL with a message about what is wrong with the arguments.
- * The message is @p *len bytes and a NUL in the @p size bytes at @p why.
- * The caller sets @p *len to 0 before the call.
- */
 static int
-git_call_command (struct git_call  *call,
-                  struct git const *git,
-                  uint32_t         *len,
-                  char             *why,
-                  size_t            size)
-{
-	struct json_object *args = call->args;
-	if (!args)
-		return git_wrong(len, why, size, "Tool arguments must be an object.");
-	struct json_object *of[GIT_ARGS] = {};
-	uint64_t seen;
-	struct cstr_view other = {};
-	int const refusal = jb_args(args, git_arg_names, GIT_ARGS, UINT64_MAX, of, &seen, &other);
-	if (refusal)
-		return git_wrong(len, why, size, refusal == ENODATA ? JB_NULL_TEXT
-		                 : "%.*s is not an argument of the git tool.", (int)other.len,
-		                 other.data);
+git_call_build (struct git_call *call,
+                uint32_t        *len,
+                char            *why,
+                size_t           size);
 
-	if (!call->pin.repo)
-		return git_repos_wrong(git, len, why, size);
+/* Decode either spelling of the git tool's arguments. */
+static int
+git_call_command (struct git_call     *call,
+                  struct json_object **of,
+                  uint64_t             seen,
+                  uint32_t            *len,
+                  char                *why,
+                  size_t               size)
+{
 	struct git_words *w = &call->words;
 	if (seen >> GIT_ARG_ARGV & 1) {
 		int const e = git_argv(call, of[GIT_ARG_ARGV], seen, len, why, size);
@@ -1402,9 +1436,11 @@ git_call_command (struct git_call  *call,
 			return e;
 	} else {
 		w->command = jb_text(of[GIT_ARG_COMMAND], 1, WORD, nullptr);
+		call->command = cstr_view_index(git_command_names, array_size(git_command_names),
+		                                w->command);
 	}
 	struct cstr_view const cmd = w->command;
-	size_t const c = cstr_view_index(git_command_names, array_size(git_command_names), cmd);
+	size_t const c = call->command;
 	if (c == array_size(git_command_names)) {
 		if (cstr_view_equal(cmd, CSTR_VIEW("status")) ||
 		    cstr_view_equal(cmd, CSTR_VIEW("ls-files")))
@@ -1417,9 +1453,9 @@ git_call_command (struct git_call  *call,
 		                 XL_JOIN(", ", " or ", GIT_COMMAND_LIST(XL_TEXT))
 		                 ". help:true lists the options of a command.");
 	}
-	call->command = c;
 	uint64_t const takes = commands[c].takes;
 	bool const read = takes & GIT_TAKES_LINES;
+	w->command = git_command_names[c];
 	struct json_object *help = of[GIT_ARG_HELP];
 	if ((seen >> GIT_ARG_HELP & 1) && !json_object_is_type(help, json_type_boolean))
 		return git_wrong(len, why, size, "The help argument must be a boolean.");
@@ -1438,7 +1474,6 @@ git_call_command (struct git_call  *call,
 	 * checked here as well. */
 	static_assert(GIT_ARG_REVISIONS == GIT_ARG_OPTIONS + GIT_REVISION &&
 	              GIT_ARG_PATHS == GIT_ARG_OPTIONS + GIT_PATH);
-	size_t lens[GIT_ARGS] = {};
 	for (size_t l = GIT_ARG_OPTIONS; l <= GIT_ARG_PATHS; ++l) {
 		enum git_kind const kind = (enum git_kind)(l - GIT_ARG_OPTIONS);
 		char const *const name = git_arg_names[l].data;
@@ -1446,14 +1481,14 @@ git_call_command (struct git_call  *call,
 			return git_wrong(len, why, size,
 			                 "The %s argument must be an array of at most %zu "
 			                 "strings.", name, most[l]);
-		lens[l] = w->argv ? w->of[kind] : jb_len(of[l]);
+		size_t const n = w->argv ? w->of[kind] : jb_len(of[l]);
 		/* An argv call with maybe revisions has one more, HEAD. */
-		if (lens[l] > most[l] + (kind == GIT_REVISION && w->maybe))
+		if (n > most[l] + (kind == GIT_REVISION && w->maybe))
 			return git_wrong(len, why, size,
 			                 "The %s argument can contain at most %zu entries, "
-			                 "not %zu.", name, most[l], lens[l]);
+			                 "not %zu.", name, most[l], n);
 		size_t at = 0;
-		for (size_t i = 0; i < lens[l]; ++i) {
+		for (size_t i = 0; i < n; ++i) {
 			struct cstr_view const word = w->argv ? git_words_next(w, kind, &at)
 			                            : jb_text(jb_at(of[l], i), 1, WORD, nullptr);
 			if (!word.data || !word.len || word.len > WORD)
@@ -1467,19 +1502,19 @@ git_call_command (struct git_call  *call,
 	/* The counts above keep argv in bounds, so the checks below go on
 	 * after a problem. */
 	int bad = 0;
-	if ((takes & GIT_TAKES_SINGLE) && lens[GIT_ARG_REVISIONS] > 1)
+	if ((takes & GIT_TAKES_SINGLE) && w->of[GIT_REVISION] > 1)
 		bad = git_wrong(len, why, size, "Give git %.*s at most one revision.", (int)cmd.len,
 		                cmd.data);
-	if (lens[GIT_ARG_PATHS] && !(takes & GIT_TAKES_FILES))
+	if (w->of[GIT_PATH] && !(takes & GIT_TAKES_FILES))
 		bad = git_wrong(len, why, size,
 		                "Paths are not allowed for git %.*s.%s", (int)cmd.len,
 		                cmd.data,
 		                takes & GIT_TAKES_OBJECT ? " To name a file, give the revision "
 		                                           "HEAD:path." : "");
-	if ((takes & GIT_TAKES_ONEPATH) && lens[GIT_ARG_PATHS] != 1)
+	if ((takes & GIT_TAKES_ONEPATH) && w->of[GIT_PATH] != 1)
 		bad = git_wrong(len, why, size, "Give git blame the file as the one path, such as "
 		                "\"paths\": [\"src/git.c\"].");
-	if ((takes & GIT_TAKES_MODE) && lens[GIT_ARG_OPTIONS] != 1)
+	if ((takes & GIT_TAKES_MODE) && w->of[GIT_OPTION] != 1)
 		bad = git_wrong(len, why, size,
 		                "Give git cat-file exactly one option: -p prints the "
 		                "contents, -t the type, -s the size. -e checks that the "
@@ -1520,6 +1555,32 @@ git_call_command (struct git_call  *call,
 		*values[i] = v < SIZE_MAX ? (size_t)v : SIZE_MAX;
 	}
 
+	int e = git_words_own(w);
+	if (e)
+		return e;
+	/* The packed words include the joined options and tree paths. */
+	w->tree = (struct cstr_view){};
+	dstr_cleanup(&call->made);
+	e = git_call_build(call, len, why, size);
+	return e ? e : bad;
+}
+
+/* Validate command words, pin revision roots and construct the child argv.
+ * Both tools use this path before running any Git command.
+ */
+static int
+git_call_build (struct git_call *call,
+                uint32_t        *len,
+                char            *why,
+                size_t           size)
+{
+	struct git_words const *w = &call->words;
+	size_t const c = call->command;
+	uint64_t const takes = commands[c].takes;
+	bool const read = takes & GIT_TAKES_LINES;
+	struct cstr_view const cmd = git_command_names[c];
+	struct cstr_view const pat = w->pattern;
+	int bad = 0;
 	size_t k = 0;
 	char const **argv = call->argv;
 	argv[k++] = read ? "cat-file" : cmd.data;
@@ -1532,20 +1593,17 @@ git_call_command (struct git_call  *call,
 	 * -n 20 is -n20. git_argv_word() joined the words of argv already. */
 	size_t room = 0;
 	for (size_t i = 0; !w->argv && i < w->n; ++i)
-		room += w->kind[i] == GIT_OPTION ? w->word[i].len + 2 : 0;
+		if (w->kind[i] == GIT_OPTION)
+			room += w->word[i].len + 2;
 	size_t at = 0;
-	for (size_t i = 0; i < lens[GIT_ARG_OPTIONS]; ++i) {
+	for (size_t i = 0; i < w->of[GIT_OPTION]; ++i) {
 		size_t const entry = i;
 		struct cstr_view opt = git_words_next(w, GIT_OPTION, &at);
-		char const how = !w->argv && i + 1 < lens[GIT_ARG_OPTIONS]
-		               ? git_argv_value(commands[c].options, opt) : 0;
-		if (how) {
-			struct cstr_view const joined[3] = {
-				opt, how == '=' ? CSTR_VIEW("=") : cstr_view(nullptr),
-				git_words_next(w, GIT_OPTION, &at)
-			};
+		int const sep = !w->argv && i + 1 < w->of[GIT_OPTION]
+		              ? git_option_separator(commands[c].options, opt) : -1;
+		if (sep >= 0) {
+			opt = git_argv_join(call, room, opt, (char)sep, git_words_next(w, GIT_OPTION, &at));
 			++i;
-			opt = git_argv_make(call, room, joined);
 			if (!opt.data)
 				return ENOMEM;
 		}
@@ -1579,7 +1637,7 @@ git_call_command (struct git_call  *call,
 	if (takes & GIT_TAKES_END_OF_OPTIONS)
 		argv[k++] = "--end-of-options";
 	call->ignored = call->pin.n_roots;
-	size_t const listed = lens[GIT_ARG_REVISIONS];
+	size_t const listed = w->of[GIT_REVISION];
 	size_t endpoints = listed;
 	call->n_revisions = listed ? listed : 1;
 	at = 0;
@@ -1641,7 +1699,7 @@ git_call_command (struct git_call  *call,
 	if (takes & GIT_TAKES_FILES)
 		argv[k++] = "--";
 	at = 0;
-	for (size_t i = 0; i < lens[GIT_ARG_PATHS]; ++i) {
+	for (size_t i = 0; i < w->of[GIT_PATH]; ++i) {
 		struct cstr_view const s = git_words_next(w, GIT_PATH, &at);
 		if (!util_path_inside(s) || cstr_view_starts(s, CSTR_VIEW(":(")))
 			bad = git_wrong(len, why, size,
@@ -1657,6 +1715,77 @@ git_call_command (struct git_call  *call,
 }
 
 #undef GIT_COMMAND_LIST
+
+/* Select one blob in the recovery tag. Its path stays live in call->made
+ * until git_drop(), independent of the lifetime of the input JSON.
+ */
+static int
+git_call_history (struct git_call     *call,
+                  struct json_object **of,
+                  uint64_t             seen,
+                  uint32_t            *len,
+                  char                *why,
+                  size_t               size)
+{
+	struct cstr_view const section = jb_view(of[HISTORY_SECTION]);
+	size_t const n = array_size(git_history_sections);
+	if (cstr_view_index(git_history_sections, n, section) == n)
+		return git_wrong(len, why, size, "Give one of the listed evidence sections.");
+	char const *suffix = "";
+	if (cstr_view_equal(section, CSTR_VIEW("revisions")) ||
+	    cstr_view_equal(section, CSTR_VIEW("symbols"))) {
+		struct cstr_view const source = jb_text(of[HISTORY_SOURCE], 1, 64, UTIL_ALNUM "_-");
+		if (!source.data || *source.data == '-' || *source.data == '_')
+			return git_wrong(len, why, size, "Give a source name from the sources table.");
+		suffix = source.data;
+	} else if (seen >> HISTORY_SOURCE & 1)
+		return git_wrong(len, why, size, "Only revisions and symbols take a source name.");
+
+	if (!dstr_printf(&call->made, "refs/tags/rcs-evidence:%s%s%s.tsv", section.data,
+	                 *suffix ? "/" : "", suffix))
+		return ENOMEM;
+	call->command = GIT_COMMAND_SHOW;
+	git_words_add(&call->words, GIT_REVISION, cstr_view_dstr(&call->made));
+	return git_call_build(call, len, why, size);
+}
+
+/* Each tool decodes its own arguments into the same git_call. */
+static struct git_input {
+	char const               *name;
+	struct cstr_view const   *args;
+	size_t                    count;
+	typeof(git_call_command) *decode;
+} const git_inputs[] = {
+	[GIT_TOOL_COMMAND] = { "git", git_arg_names, GIT_ARGS, git_call_command },
+	[GIT_TOOL_HISTORY] = { "rcs_history", git_history_args, array_size(git_history_args), git_call_history },
+};
+
+static int
+git_call_args (struct git_call    *call,
+               struct json_object *args,
+               enum git_tool_index tool,
+               uint32_t           *len,
+               char               *why,
+               size_t              size)
+{
+	if (!args)
+		return git_wrong(len, why, size, "Tool arguments must be an object.");
+	static_assert(array_size(git_history_args) <= GIT_ARGS);
+	struct json_object *of[GIT_ARGS] = {};
+	uint64_t seen;
+	struct cstr_view other = {};
+	struct git_input const *input = &git_inputs[tool];
+	int const refusal = jb_args(args, input->args, input->count, UINT64_MAX, of, &seen, &other);
+	if (refusal == ENODATA)
+		return git_wrong(len, why, size, JB_NULL_TEXT, (int)other.len, other.data);
+	if (refusal)
+		return git_wrong(len, why, size, "%.*s is not an argument of the %s tool.",
+		                 (int)other.len, other.data, input->name);
+	if (!call->pin.repo)
+		return git_repos_wrong(call->pin.git, len, why, size);
+	return input->decode(call, of, seen, len, why, size);
+}
+
 #undef git_wrong
 
 /** Describe exactly the command and options that validation accepts. */
@@ -1717,39 +1846,11 @@ git_drop (struct mcp_slot *slot)
 {
 	struct git_call *call = *mcp_slot_own(slot);
 	git_pin_fini(&call->pin);
-	json_object_put(call->args);
-	call->args = nullptr;
+	free(call->words.storage);
+	call->words.storage = nullptr;
 	dstr_cleanup(&call->made);
 	free(call);
 	*mcp_slot_own(slot) = nullptr;
-}
-
-/* Returns a new call of @p git with the arguments @p args, whose pin ends
- * at @p deadline.
- */
-static struct git_call *
-git_call_create (struct json_object *args,
-                 struct git const   *git,
-                 uint64_t            deadline,
-                 int                *e)
-{
-	struct git_call *call = malloc(sizeof *call);
-	if (!call) {
-		*e = ENOMEM;
-		return nullptr;
-	}
-	*call = (struct git_call){
-		.made = DSTR_INIT,
-	};
-	git_pin_init(&call->pin, git, jb_text(jb_get(args, "repo"), 1, WORD, nullptr), deadline);
-	/* The call reads its arguments after it parks (tool.h). */
-	if (args && json_object_deep_copy(args, &call->args, nullptr)) {
-		free(call);
-		*e = ENOMEM;
-		return nullptr;
-	}
-	*e = 0;
-	return call;
 }
 
 /**
@@ -2377,25 +2478,27 @@ git_step (struct mcp_slot *slot)
 	git_ended(slot, call, takes);
 }
 
-/* Starts a git call in @p slot. The call runs the command in @p args, in
- * the repository of the repo argument, as a child on the call's loop.
+/* Start a git or rcs_history call, with the same deadline, private view,
+ * offset, and cancellation handling.
  */
 static void
-git_start (struct mcp_slot    *slot,
-           struct json_object *args)
+git_call_start (struct mcp_slot    *slot,
+                struct json_object *args,
+                enum git_tool_index tool)
 {
 	struct git const *git = mcp_slot_part(slot);
-	int e = 0;
-	struct git_call *call = git_call_create(args, git,
-	                                        mcp_slot_loop(slot)->now + git->timeout, &e);
-	if (e) {
-		mcp_slot_fail(slot, e);
+	struct git_call *call = malloc(sizeof *call);
+	if (!call) {
+		mcp_slot_fail(slot, ENOMEM);
 		return;
 	}
+	*call = (struct git_call){ .made = DSTR_INIT };
+	git_pin_init(&call->pin, git, jb_text(jb_get(args, "repo"), 1, WORD, nullptr),
+	             mcp_slot_loop(slot)->now + git->timeout);
 	*mcp_slot_own(slot) = call;
 	struct tool_scratch *scratch = mcp_slot_scratch(slot);
 	uint32_t len = 0;
-	e = git_call_command(call, git, &len, scratch->text, sizeof scratch->text);
+	int const e = git_call_args(call, args, tool, &len, scratch->text, sizeof scratch->text);
 	/* The refusals name the arguments that git_argv() made from argv. */
 	if (e == EINVAL && call->words.argv)
 		git_argv_read(call, &len, scratch->text, sizeof scratch->text);
@@ -2411,12 +2514,53 @@ git_start (struct mcp_slot    *slot,
 		git_call_advance(call, slot);
 }
 
+static void
+git_start (struct mcp_slot    *slot,
+           struct json_object *args)
+{
+	git_call_start(slot, args, GIT_TOOL_COMMAND);
+}
+
+static struct json_object *
+git_history_definition (void const *service)
+{
+	static struct cstr_view const required[] = { CSTR_VIEW_INIT("repo"), CSTR_VIEW_INIT("section") };
+	return jb_object(
+		"name", json_object_new_string("rcs_history"),
+		"description", json_object_new_string(
+			"Read a TSV evidence table from an RCS recovery. Start with sources for the "
+			"source names. Compare candidates, overlaps, conflicts and initial-matches "
+			"with decisions and external freeze attestations to inspect the reconstructed "
+			"ancestry. Select revisions or symbols with a source name for its file "
+			"revision map or RCS symbol names. Git captures up to 4 MiB per table. "
+			"Use git grep against the rcs-evidence tag to search the complete table."),
+		"inputSchema", schema_object(jb_object(
+			"repo", schema_enum(git_repo_names(service), nullptr),
+			"section", schema_enum(schema_names(git_history_sections,
+			                                    array_size(git_history_sections)), nullptr),
+			"source", schema_property("string", "The source name from sources, required "
+			                          "for revisions and symbols."),
+			"offset", schema_count(0, TOOL_OFFSET_ABOUT),
+			nullptr), required, array_size(required)),
+		"annotations", jb_object("readOnlyHint", json_object_new_boolean(1),
+		                         "openWorldHint", json_object_new_boolean(0), nullptr),
+		nullptr);
+}
+
+static void
+git_history_start (struct mcp_slot    *slot,
+                   struct json_object *args)
+{
+	git_call_start(slot, args, GIT_TOOL_HISTORY);
+}
+
+#define GIT_TOOL(prefix) {                                          \
+        .definition = prefix##_definition, .start = prefix##_start, \
+        .step = git_step, .drop = git_drop,                         \
+        .flags = TOOL_LENT | TOOL_PAGED | TOOL_DETACH | TOOL_STREAM \
+}
 struct plugin const git_plugin = {
-	.tools = {{
-		.definition = git_definition,
-		.start = git_start,
-		.step = git_step,
-		.drop = git_drop,
-		.flags = TOOL_LENT | TOOL_PAGED | TOOL_DETACH | TOOL_STREAM
-	}}
+	.tools[GIT_TOOL_COMMAND] = GIT_TOOL(git),
+	.tools[GIT_TOOL_HISTORY] = GIT_TOOL(git_history),
 };
+#undef GIT_TOOL

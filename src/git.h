@@ -179,8 +179,11 @@ git_create (char const *const paths[],
 extern void
 git_destroy (struct git **p_git);
 
-/** The plugin of the git tool. It is built into askai (src/plugin.h), and
- *  its service, which is also its part on every loop, is a struct git.
+/** Kinds in git_plugin.tools. */
+enum git_tool_index { GIT_TOOL_COMMAND, GIT_TOOL_HISTORY };
+
+/** The built-in plugin of git and rcs_history (src/plugin.h).
+ *  Its service, which is also its part on every loop, is a struct git.
  */
 extern struct plugin const git_plugin;
 

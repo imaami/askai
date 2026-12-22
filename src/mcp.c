@@ -239,6 +239,7 @@ enum mcp_kind : uint32_t {
 	KIND_MAN,
 	KIND_TASK,
 	KIND_GIT,
+	KIND_RCS_HISTORY,
 	KIND_CODE,
 	KIND_PYTHON,
 	KIND_LEAN,
@@ -291,7 +292,7 @@ enum mcp_trace : uint8_t {
 struct mcp_row {
 	struct tool_kind     kind;      /* the functions of the tool, if askai
 	                                   implements the tool itself */
-	struct plugin const *plugin;    /* the built-in plugin whose only tool
+	struct plugin const *plugin;    /* the built-in plugin whose tool
 	                                   this is, or nullptr */
 	tool_definition_fn  *upstream;  /* the definition for the turns, if it
 	                                   differs from the one that clients
@@ -299,21 +300,18 @@ struct mcp_row {
 	char const          *sized;     /* the argument whose size the log
 	                                   shows instead of its value */
 	char const          *option;    /* the option that turns the tool on,
-	                                   for the log. It is nullptr for
-	                                   compact and the test aid, which the
-	                                   log leaves out while they are off. */
+	                                   for the log, or nullptr to omit a tool
+	                                   while it is off. */
 	struct cstr_view     name;      /* the name; name.data is nullptr for
 	                                   the ask tool, whose name comes from
 	                                   the configuration */
-	uint16_t             lend;      /* enum mcp_lend: how the tool is lent
-	                                   to the turns. For a tool of a plugin
-	                                   with LEND_NEVER here, mcp_lend_of()
-	                                   uses the flags of its kind. */
-	uint16_t             metric;    /* enum metrics_lent: the row of the
-	                                   tool in the metrics of the turns */
-	uint32_t             trace;     /* enum mcp_trace: what the trace shows
-	                                   of the calls. The three enums are
-	                                   widened to fill 8 bytes. */
+	enum mcp_lend        lend;      /* LEND_NEVER on a plugin delegates to
+	                                   the tool flags (mcp_lend_of()) */
+	uint8_t              metric;    /* enum metrics_lent */
+	enum mcp_trace       trace;
+	uint8_t              kind_index; /* index in plugin->tools */
+	uint32_t             enable;     /* one config flag, or 0 if the tool
+	                                   depends on a configured service */
 };
 
 /* The texts of a tool that askai offers. listed is its definition as
@@ -8453,14 +8451,16 @@ static struct mcp_row const mcp_rows[KINDS] = {
 	                        .step = mcp_slot_ask_step, .drop = mcp_slot_ask_drop },
 	                      .metric = LENT_NONE },
 	[KIND_MAN]        = { .plugin = &manual_plugin, N("man"), .metric = LENT_MAN,
-	                      .option = "--man" },
+	                      .option = "--man", .enable = CFG_MAN },
 	[KIND_TASK]       = { { .definition = mcp_task_definition, .start = mcp_slot_task,
 	                        .drop = mcp_slot_task_drop },
-	                      N("test_task"), LEND_NEVER, LENT_NONE },
+	                      N("test_task"), .enable = CFG_TEST_TASK },
 	[KIND_GIT]        = { .plugin = &git_plugin, N("git"), .metric = LENT_GIT,
-	                      .option = "--git PATH" },
+	                      .kind_index = GIT_TOOL_COMMAND, .option = "--git PATH" },
+	[KIND_RCS_HISTORY] = { .plugin = &git_plugin, N("rcs_history"), .metric = LENT_RCS_HISTORY,
+	                       .kind_index = GIT_TOOL_HISTORY, .enable = CFG_RCS_HISTORY },
 	[KIND_CODE]       = { .plugin = &code_plugin, N("code"), .metric = LENT_CODE,
-	                      .option = "--code REPO=FILE" },
+	                      .option = "--code REPO=FILE", .enable = CFG_CODE },
 	[KIND_PYTHON]     = { .plugin = &script_python_plugin, N("python"),
 	                      .metric = LENT_PYTHON, .sized = "code",
 	                      .option = "--python PROGRAM" },
@@ -8501,7 +8501,7 @@ static struct mcp_row const mcp_rows[KINDS] = {
 	                      .upstream = mcp_timer_definition,
 	                      N("timer"), LEND_WITH, LENT_TIMER, .option = "--client-jobs" },
 	[KIND_PIPELINE]   = { .plugin = &pipeline_plugin, N("pipeline"), .metric = LENT_PIPELINE,
-	                      .option = "--pipeline" },
+	                      .option = "--pipeline", .enable = CFG_PIPELINE },
 	[KIND_NONE]       = { { .start = mcp_slot_none },
 	                      N("an unknown tool"), LEND_NEVER, LENT_NONE },
 #undef N
@@ -8621,14 +8621,23 @@ enum {
 static uint32_t
 mcp_offered_clients (struct config const *cfg)
 {
-	return 1u << KIND_ASK | (flag_any(cfg->flags, CFG_MAN) ? 1u << KIND_MAN : 0) |
-	       (flag_any(cfg->flags, CFG_TEST_TASK) ? 1u << KIND_TASK : 0) |
-	       (cfg->n_gits ? 1u << KIND_GIT : 0) | (cfg->notes ? KINDS_NOTES : 0) |
-	       (flag_any(cfg->flags, CFG_CODE) ? 1u << KIND_CODE : 0) |
-	       (cfg->scripts[SCRIPT_PYTHON].reads ? 1u << KIND_PYTHON : 0) |
-	       (cfg->scripts[SCRIPT_LEAN].reads ? 1u << KIND_LEAN : 0) |
-	       (flag_any(cfg->flags, CFG_CLIENT_JOBS) ? KINDS_AGENDA : 0) |
-	       (flag_any(cfg->flags, CFG_PIPELINE) ? 1u << KIND_PIPELINE : 0);
+	static_assert(KIND_NONE <= 32 && LENT_N <= UINT8_MAX + 1);
+	uint32_t offered = 1u << KIND_ASK;
+	for (enum mcp_kind k = 0; k < KIND_NONE; ++k)
+		if (flag_any(cfg->flags, mcp_rows[k].enable))
+			offered |= 1u << k;
+
+	if (cfg->n_gits)
+		offered |= 1u << KIND_GIT;
+	if (cfg->notes)
+		offered |= KINDS_NOTES;
+	if (cfg->scripts[SCRIPT_PYTHON].reads)
+		offered |= 1u << KIND_PYTHON;
+	if (cfg->scripts[SCRIPT_LEAN].reads)
+		offered |= 1u << KIND_LEAN;
+	if (flag_any(cfg->flags, CFG_CLIENT_JOBS))
+		offered |= KINDS_AGENDA;
+	return offered;
 }
 
 int
@@ -8636,8 +8645,9 @@ mcp_register (struct registry     *reg,
               struct config const *cfg)
 {
 	uint32_t const granted = mcp_offered_clients(cfg);
-	uint32_t const offered = granted | (flag_any(cfg->flags, CFG_UPSTREAM_TOOLS)
-	                                    ? 1u << KIND_COMPACT | KINDS_AGENDA : 0);
+	uint32_t offered = granted;
+	if (flag_any(cfg->flags, CFG_UPSTREAM_TOOLS))
+		offered |= 1u << KIND_COMPACT | KINDS_AGENDA;
 	/* registry_add() inserts each tool that a role can grant before the
 	 * tools that only the turns get. */
 	for (enum mcp_kind k = 0; k < KIND_NONE; ++k) {
@@ -8650,11 +8660,10 @@ mcp_register (struct registry     *reg,
 			.kind = &row->kind,
 			.data = row
 		);
-		/* The man, git, notes and findings tools are kinds of built-in
-		 * plugins. */
+		/* Kinds from the same plugin share its service on each loop. */
 		if (row->plugin) {
 			plugin = row->plugin;
-			tool.kind = plugin->tools;
+			tool.kind = &plugin->tools[row->kind_index];
 		}
 		int e = registry_add(reg, plugin, &tool,
 		                     granted >> k & 1 ? REGISTRY_GRANTED : 0);
@@ -8710,7 +8719,8 @@ mcp_report_own (struct registry const *reg,
 	int width = 0;
 	for (enum mcp_kind k = 0; k < KIND_NONE; ++k) {
 		names[k] = mcp_rows[k].name.data ? mcp_rows[k].name : ask;
-		width = (int)names[k].len > width ? (int)names[k].len : width;
+		if (((on >> k & 1) || mcp_rows[k].option) && (int)names[k].len > width)
+			width = (int)names[k].len;
 	}
 	LOG_ALL(LOG_INFO, "built-in tools for clients:");
 	for (enum mcp_kind k = 0; k < KIND_NONE; ++k) {

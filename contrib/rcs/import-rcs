@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Import a read-only collection of ,v masters. All outputs must be new.
+# REVISION_TSV.blobs holds one Git blob ID per TSV data row for the overlap pass.
+# RCS_VERIFY_BLOBS=1 compares every mapped revision with GNU co -kb.
+set -o errexit -o pipefail
+here=$(dirname -- "$(realpath -e -- "$0")")
+source "$here/environment.sh"
+
+die() { printf 'import-rcs: %s\n' "$*" >&2; exit 1; }
+[[ $# == 4 ]] || die 'usage: import-rcs /source /new/bare.git /new/revisions.tsv /new/symbols.tsv'
+for arg; do
+	[[ $arg == /* && $arg != *[$'\n\r\t']* ]] || die 'expected absolute paths without tabs or line breaks'
+done
+for output in "$2" "$3" "$3.blobs" "$4"; do
+	[[ ! -e $output && ! -L $output ]] || die "output exists: $output"
+done
+source_dir=$(rcs_path -e "$1")
+repo=$(rcs_path -m "$2")
+report=$(rcs_path -m "$3")
+symbols=$(rcs_path -m "$4")
+[[ -d $source_dir ]] || die "not a directory: $1"
+for output in "$repo" "$report" "$symbols"; do
+	[[ $output != "$source_dir" && $output != "${source_dir%/}/"* ]] ||
+		die 'place all outputs outside the source directory'
+done
+for output in "$report" "$report.blobs" "$symbols"; do
+	[[ $repo != "$output" && $output != "$repo/"* ]] || die 'outputs must be separate'
+done
+[[ $report != "$symbols" && $report.blobs != "$symbols" ]] || die 'outputs must be separate'
+[[ ${RCS_VERIFY_BLOBS:-0} =~ ^[01]$ ]] || die 'RCS_VERIFY_BLOBS must be 0 or 1'
+
+version=$(cvs-fast-export -V 2>&1) || die 'cannot run cvs-fast-export'
+# In 1.x, -s . pins the output root to the input working directory.
+# In 2.x, a revisionless master at an absolute path forces the common
+# directory prefix of the relative input paths to be empty. It emits no data.
+case $version in
+	*'version 1.'*) options=(-s . -t 0); prefix=./ ;;
+	*' 2.'*) options=(); prefix= ;;
+	*) die "unsupported exporter version: $version" ;;
+esac
+mkdir -- "$repo"
+work= temporary= symbolstmp= blobtmp= complete=0
+cleanup() {
+	if ((complete)); then
+		rm -rf -- "$work"
+	else
+		[[ ! $temporary || ! $temporary -ef $report ]] || rm -f -- "$report"
+		[[ ! $blobtmp || ! $blobtmp -ef "$report.blobs" ]] || rm -f -- "$report.blobs"
+		[[ ! $symbolstmp || ! $symbolstmp -ef $symbols ]] || rm -f -- "$symbols"
+		rm -rf -- "$repo"
+	fi
+	[[ ! $temporary ]] || rm -f -- "$temporary"
+	[[ ! $blobtmp ]] || rm -f -- "$blobtmp"
+	[[ ! $symbolstmp ]] || rm -f -- "$symbolstmp"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+work=$(mktemp -d -- "$repo/.rcs-import.XXXXXXXX")
+# cvs-fast-export, GNU sort and co can create scratch files during import.
+export TMPDIR=$work
+temporary=$(mktemp -- "$report.XXXXXXXX")
+blobtmp=$(mktemp -- "$report.blobs.XXXXXXXX")
+symbolstmp=$(mktemp -- "$symbols.XXXXXXXX")
+cd -- "$source_dir"
+
+find . \( -type l \( -name '*,v' -o -name RCS -o -name Attic \) \
+	-fprintf /dev/stderr 'import-rcs: skipped symbolic link %p; stage its target if it holds project history\n' \) -o \
+	\( -type f -name '*,v' -print0 \) | sort -z > "$work/files"
+: > "$work/aliases"
+[[ -s $work/files ]] || die "no ,v masters in $source_dir"
+declare -A master_for
+view=
+while IFS= read -r -d '' archive; do
+	case $archive in
+		*[$'\n\r\t']*) die "unsupported tab or line break in archive name: $archive" ;;
+	esac
+	path=/${archive#./}
+	path=${path%,v}
+	while [[ $path == */RCS/* || $path == */Attic/* ]]; do
+		path=${path//\/RCS\//\/}
+		path=${path//\/Attic\//\/}
+	done
+	path=${path#/}
+	[[ -n $path && $path != */ ]] || die "empty output filename: $archive"
+	[[ ${path##*/} != .cvsignore ]] || view=$work/masters
+	[[ ! ${master_for["$path"]+yes} ]] || die "two masters map to $path"
+	master_for["$path"]=$archive
+	printf '%s\t%s\n' "$archive" "$path"
+done < "$work/files" > "$work/names"
+
+# CVS-specific ignore rewriting would corrupt an ordinary RCS .cvsignore.
+# Give those masters neutral names in a private input view. Keep the others
+# at their original paths, including any independently versioned .gitignore.
+[[ ! $view ]] || mkdir -- "$view"
+while IFS=$'\t' read -r archive path; do
+	relative=${archive#./}
+	if [[ $view ]]; then
+		if [[ ${path##*/} == .cvsignore ]]; then
+			digest=$(printf %s "$path" | sha256sum)
+			alias=rcs-import-${digest%% *}
+			while [[ ${master_for["$alias"]+yes} || -e "$source_dir/$alias,v" || -L "$source_dir/$alias,v" || -L "$view/$alias,v" ]]; do alias+=x; done
+			printf '%s\t%s\n' "$alias" "$path" >> "$work/aliases"
+			relative=$alias,v
+			ln -s -- "$source_dir/$archive" "$view/$relative"
+		else
+			top=${relative%%/*}
+			[[ -L $view/$top ]] || ln -s -- "$source_dir/$top" "$view/$top"
+		fi
+	fi
+	printf '%s%s\n' "$prefix" "$relative"
+done < "$work/names" > "$work/input"
+if [[ ! $prefix ]]; then
+	printf 'head ;\naccess ;\nsymbols ;\nlocks ; strict;\ncomment @# @;\n\ndesc\n@@\n' > "$work/root,v"
+	printf '%s\n' "$work/root,v" >> "$work/input"
+fi
+# -P permits explicitly enumerated paths containing the substring CVSROOT.
+# -N suppresses the CVS default .gitignore. --done rejects truncated output.
+git init --bare --quiet --initial-branch=master --template= "$repo"
+(cd -- "${view:-$source_dir}" && cvs-fast-export -P -N "${options[@]}" -R "$work/revmap" < "$work/input") |
+	python3 "$here/restore-paths.py" "$work/aliases" |
+	git -C "$repo" fast-import --done --quiet --export-marks="$work/marks"
+[[ -s $work/revmap && -s $work/marks ]] || die 'export yielded no mapped revisions'
+xargs -0 -r rlog -h < "$work/files" |
+	awk -f "$here/symbols-rcs.awk" "$work/names" "$work/aliases" "$work/marks" "$work/revmap" - \
+	> "$temporary" 3> "$symbolstmp"
+
+# Check every exported file mapping, even with expensive byte checks disabled.
+awk -F '\t' 'NR > 1 {print $3 ":" $1}' "$temporary" |
+	git -C "$repo" cat-file --batch-check='%(objecttype) %(objectname)' |
+	awk '
+		/^blob [0-9a-f]+$/ {print $2; next}
+		{print "import-rcs: invalid blob mapping: " $0 > "/dev/stderr"; failed=1}
+		END {exit failed}
+	' > "$blobtmp"
+if [[ ${RCS_VERIFY_BLOBS:-0} == 1 ]]; then
+	{
+		IFS= read -r header
+		while IFS=$'\t' read -r path rev oid; do
+			actual=$(co -q -kb "-p$rev" "${master_for["$path"]}" | git -C "$repo" hash-object --stdin)
+			IFS= read -r expected <&3 || die 'incomplete Git blob list'
+			[[ $actual == "$expected" ]] || die "$path revision $rev differs at Git commit $oid"
+		done
+	} < "$temporary" 3< "$blobtmp"
+fi
+ln -T -- "$temporary" "$report"
+ln -T -- "$blobtmp" "$report.blobs"
+ln -T -- "$symbolstmp" "$symbols"
+complete=1
